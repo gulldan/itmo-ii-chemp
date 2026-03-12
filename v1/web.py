@@ -20,7 +20,6 @@ from v1.persistence import load_index, save_index
 from v1.pipeline import Pipeline
 from v1.rag import build_rag_context, build_rag_prompt
 
-# Global pipeline — initialized once at startup
 _pipe: Pipeline | None = None
 _cfg: Config | None = None
 
@@ -78,12 +77,12 @@ def _init_pipeline(args: argparse.Namespace) -> None:
     print(f"\nReady: {len(_pipe.scenes)} scenes indexed")
 
 
-def _do_search(query: str, top_k: int, mode: str) -> list:
-    """Run search and return gallery items + text results."""
+def _do_search(query: str, top_k: int, mode: str) -> list[dict]:
+    """Run search with selected mode."""
     if not _pipe or not _cfg or not _pipe.qdrant or not _pipe.text_encoder or not _pipe.visual_encoder or not _pipe.bm25:
         return []
 
-    hits = search_scenes(
+    return search_scenes(
         _pipe.qdrant,
         _cfg,
         _pipe.text_encoder,
@@ -94,7 +93,6 @@ def _do_search(query: str, top_k: int, mode: str) -> list:
         use_visual="visual" in mode.lower() or mode == "Hybrid",
         use_sparse="bm25" in mode.lower() or mode == "Hybrid",
     )
-    return hits
 
 
 def on_search(query: str, top_k: int, mode: str) -> tuple[list[tuple[str, str]], str]:
@@ -125,12 +123,12 @@ def on_search(query: str, top_k: int, mode: str) -> tuple[list[tuple[str, str]],
     return gallery_items, "\n".join(text_parts)
 
 
-def on_rag(query: str) -> str:
+def on_rag(query: str, top_k: int, mode: str) -> str:
     """Gradio callback for RAG prompt."""
     if not query.strip() or not _pipe:
         return ""
 
-    hits = _do_search(query, 3, "Hybrid")
+    hits = _do_search(query, min(top_k, 5), mode)
     ctx = build_rag_context(hits, _pipe.scenes)
     return build_rag_prompt(query, ctx)
 
@@ -140,26 +138,24 @@ def build_app() -> gr.Blocks:
     n_scenes = len(_pipe.scenes) if _pipe else 0
 
     with gr.Blocks(title="Video RAG v1", theme=gr.themes.Soft()) as app:
-        gr.Markdown(f"# Video RAG v1\nIndexed **{n_scenes}** scenes. Hybrid search: e5 + SigLIP2 + BM25 → RRF.")
+        gr.Markdown(f"# Video RAG v1\nIndexed **{n_scenes}** scenes. Hybrid search: e5 + SigLIP2 + BM25 + RRF.")
 
         with gr.Row():
-            query_box = gr.Textbox(label="Query", placeholder="scene with sunset ...", scale=4)
+            query_box = gr.Textbox(label="Query", placeholder="scene description...", scale=4)
             top_k = gr.Slider(1, 20, value=5, step=1, label="Top-K")
             mode = gr.Radio(["Hybrid", "Text only", "Visual + Text", "BM25 + Text"], value="Hybrid", label="Mode")
 
         search_btn = gr.Button("Search", variant="primary")
 
-        with gr.Row():
-            gallery = gr.Gallery(label="Keyframes", columns=5, height=280, object_fit="contain")
+        gallery = gr.Gallery(label="Keyframes", columns=5, height=280, object_fit="contain")
         results_md = gr.Markdown(label="Results")
 
         with gr.Accordion("RAG Prompt", open=False):
-            rag_btn = gr.Button("Generate RAG prompt")
             rag_output = gr.Textbox(label="Prompt for LLM", lines=12, interactive=False)
 
         search_btn.click(fn=on_search, inputs=[query_box, top_k, mode], outputs=[gallery, results_md])
         query_box.submit(fn=on_search, inputs=[query_box, top_k, mode], outputs=[gallery, results_md])
-        rag_btn.click(fn=on_rag, inputs=[query_box], outputs=[rag_output])
+        search_btn.click(fn=on_rag, inputs=[query_box, top_k, mode], outputs=[rag_output])
 
     return app
 

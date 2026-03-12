@@ -9,10 +9,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gc
 import os
 import sys
 
 import gradio as gr
+import torch
 
 from v2.config import Config
 from v2.index import search_scenes
@@ -22,11 +24,43 @@ from v2.rag import build_rag_context
 
 _pipe: Pipeline | None = None
 _cfg: Config | None = None
+_reranker_enabled: bool = False
+
+
+def _free_gpu() -> None:
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
+def _ensure_reranker() -> None:
+    """Lazily load reranker on first use."""
+    if not _pipe or not _cfg or not _cfg.reranker_enabled or _pipe.reranker is not None:
+        return
+    from v2.reranker import VLReranker
+
+    print("Loading reranker on demand...")
+    _pipe.reranker = VLReranker(_cfg.reranker_model_name)
+
+
+def _ensure_rag() -> None:
+    """Lazily load RAG LLM on first use, freeing reranker if needed."""
+    if not _pipe or not _cfg or _pipe.rag is not None:
+        return
+    from v2.rag import RAGGenerator
+
+    if _pipe.reranker is not None:
+        print("Offloading reranker for RAG LLM...")
+        del _pipe.reranker
+        _pipe.reranker = None
+        _free_gpu()
+
+    print("Loading RAG LLM on demand...")
+    _pipe.rag = RAGGenerator(_cfg.llm_model_name, _cfg.llm_max_new_tokens)
 
 
 def _init_pipeline(args: argparse.Namespace) -> None:
     """Build or load the v2 pipeline."""
-    global _pipe, _cfg
+    global _pipe, _cfg, _reranker_enabled
 
     _cfg = Config()
     if args.video:
@@ -36,6 +70,7 @@ def _init_pipeline(args: argparse.Namespace) -> None:
     if args.no_reranker:
         _cfg.reranker_enabled = False
 
+    _reranker_enabled = _cfg.reranker_enabled
     _pipe = Pipeline(_cfg)
 
     if args.index and os.path.exists(args.index):
@@ -43,8 +78,6 @@ def _init_pipeline(args: argparse.Namespace) -> None:
 
         from v2.embeddings import MultimodalEncoder, TextEncoder
         from v2.index import build_index
-        from v2.rag import RAGGenerator
-        from v2.reranker import VLReranker
 
         scenes, text_vectors, mm_vectors, bm25 = load_index(args.index)
         _pipe.scenes = scenes
@@ -52,7 +85,7 @@ def _init_pipeline(args: argparse.Namespace) -> None:
         _pipe.mm_vectors = mm_vectors
         _pipe.bm25 = bm25
 
-        print("Loading models...")
+        print("Loading search encoders...")
         _pipe.text_encoder = TextEncoder(_cfg.text_model_name)
         _pipe.mm_encoder = MultimodalEncoder(_cfg.multimodal_model_name)
 
@@ -68,10 +101,6 @@ def _init_pipeline(args: argparse.Namespace) -> None:
             _pipe.text_encoder.dim,
             _pipe.mm_encoder.dim,
         )
-
-        if _cfg.reranker_enabled:
-            _pipe.reranker = VLReranker(_cfg.reranker_model_name)
-        _pipe.rag = RAGGenerator(_cfg.llm_model_name, _cfg.llm_max_new_tokens)
     else:
         _pipe.run()
 
@@ -90,7 +119,11 @@ def _do_search(query: str, top_k: int, use_reranker: bool) -> list[dict]:
     if not _pipe or not _cfg or not _pipe.qdrant or not _pipe.text_encoder or not _pipe.mm_encoder or not _pipe.bm25:
         return []
 
-    reranker = _pipe.reranker if use_reranker else None
+    reranker = None
+    if use_reranker:
+        _ensure_reranker()
+        reranker = _pipe.reranker
+
     return search_scenes(
         _pipe.qdrant,
         _cfg,
@@ -139,6 +172,7 @@ def on_rag(query: str, top_k: int, use_reranker: bool) -> str:
 
     hits = _do_search(query, min(top_k, 5), use_reranker)
 
+    _ensure_rag()
     if _pipe.rag:
         return _pipe.rag.answer(query, hits, _pipe.scenes)
 
@@ -149,35 +183,26 @@ def on_rag(query: str, top_k: int, use_reranker: bool) -> str:
 def build_app() -> gr.Blocks:
     """Build the Gradio interface."""
     n_scenes = len(_pipe.scenes) if _pipe else 0
-    has_reranker = _pipe.reranker is not None if _pipe else False
-    has_rag = _pipe.rag is not None if _pipe else False
 
-    with gr.Blocks(title="Video RAG v2") as app:
-        gr.Markdown(
-            f"# Video RAG v2\n"
-            f"**{n_scenes}** scenes | e5 + Qwen3-VL-Embedding + BM25 -> RRF"
-            f"{' -> VL Reranker' if has_reranker else ''}"
-            f"{' | RAG LLM' if has_rag else ''}"
-        )
+    with gr.Blocks(title="Video RAG v2", theme=gr.themes.Soft()) as app:
+        gr.Markdown(f"# Video RAG v2\nIndexed **{n_scenes}** scenes. Hybrid search: e5 + Qwen3-VL-Embedding + BM25 + RRF.")
 
         with gr.Row():
             query_box = gr.Textbox(label="Query", placeholder="scene description...", scale=4)
             top_k = gr.Slider(1, 20, value=5, step=1, label="Top-K")
-            use_reranker = gr.Checkbox(value=has_reranker, label="VL Reranker", interactive=has_reranker)
+            use_reranker = gr.Checkbox(value=_reranker_enabled, label="VL Reranker", interactive=_reranker_enabled)
 
-        with gr.Row():
-            search_btn = gr.Button("Search", variant="primary")
-            rag_btn = gr.Button("RAG Answer", variant="secondary")
+        search_btn = gr.Button("Search", variant="primary")
 
         gallery = gr.Gallery(label="Keyframes", columns=5, height=280, object_fit="contain")
         results_md = gr.Markdown(label="Results")
 
         with gr.Accordion("RAG Answer", open=False):
-            rag_output = gr.Textbox(label="Answer", lines=10, interactive=False)
+            rag_output = gr.Textbox(label="Answer", lines=12, interactive=False)
 
         search_btn.click(fn=on_search, inputs=[query_box, top_k, use_reranker], outputs=[gallery, results_md])
         query_box.submit(fn=on_search, inputs=[query_box, top_k, use_reranker], outputs=[gallery, results_md])
-        rag_btn.click(fn=on_rag, inputs=[query_box, top_k, use_reranker], outputs=[rag_output])
+        search_btn.click(fn=on_rag, inputs=[query_box, top_k, use_reranker], outputs=[rag_output])
 
     return app
 

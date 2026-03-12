@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import gc
 import os
 from pathlib import Path
 
 import numpy as np
+import torch
 from qdrant_client import QdrantClient
 
 from v1.asr import get_subtitles, map_text_to_scenes
@@ -17,6 +19,12 @@ from v2.embeddings import MultimodalEncoder, TextEncoder, build_scene_multimodal
 from v2.index import build_index
 from v2.rag import RAGGenerator
 from v2.reranker import VLReranker
+
+
+def _free_gpu() -> None:
+    """Force garbage collection and free CUDA cache."""
+    gc.collect()
+    torch.cuda.empty_cache()
 
 
 class Pipeline:
@@ -91,8 +99,14 @@ class Pipeline:
 
         # 6. Multimodal embeddings (Qwen3-VL-Embedding-2B) — NEW in v2
         print("\n=== Multimodal Embeddings (Qwen3-VL) ===")
-        self.mm_encoder = MultimodalEncoder(cfg.multimodal_model_name)
-        self.mm_vectors = build_scene_multimodal_vectors(keyframe_paths, scene_texts, self.mm_encoder)
+        mm_enc = MultimodalEncoder(cfg.multimodal_model_name)
+        self.mm_vectors = build_scene_multimodal_vectors(keyframe_paths, scene_texts, mm_enc)
+        mm_dim = mm_enc.dim
+
+        # Free multimodal encoder to make room for reranker + RAG LLM
+        print("Freeing multimodal encoder VRAM...")
+        del mm_enc
+        _free_gpu()
 
         # 7. BM25 (from v1)
         print("\n=== BM25 ===")
@@ -110,7 +124,7 @@ class Pipeline:
             self.mm_vectors,
             self.bm25,
             self.text_encoder.dim,
-            self.mm_encoder.dim,
+            mm_dim,
         )
 
         # 9. Reranker (Qwen3-VL-Reranker-2B) — NEW in v2
@@ -121,5 +135,9 @@ class Pipeline:
         # 10. RAG LLM — NEW in v2
         print("\n=== RAG LLM ===")
         self.rag = RAGGenerator(cfg.llm_model_name, cfg.llm_max_new_tokens)
+
+        # 11. Reload multimodal encoder for search queries (lightweight — only query encoding needed)
+        print("\n=== Reloading multimodal encoder for search ===")
+        self.mm_encoder = MultimodalEncoder(cfg.multimodal_model_name)
 
         print("\n=== V2 Pipeline complete ===")
