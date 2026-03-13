@@ -1,0 +1,833 @@
+{
+  "version": "v4",
+  "task": "episode_and_scene_retrieval",
+  "benchmark_file": "retrieval_benchmark/scene_benchmark.json",
+  "metrics": {
+    "episode_hit@1": 0.75,
+    "episode_hit@3": 0.8333333333333334,
+    "episode_hit@5": 0.8333333333333334,
+    "scene_recall@1": 0.25,
+    "scene_recall@3": 0.4166666666666667,
+    "scene_recall@5": 0.6666666666666666,
+    "scene_mrr": 0.4083333333333333,
+    "scene_map": 0.3383721544382429
+  },
+  "queries": [
+    {
+      "query_id": "vs_s01e02_m01__q00",
+      "query": "одноглазый мужик, мужик с арбузом и две женщины разговаривают",
+      "gt_scene_id": "vs_s01e02_m01",
+      "gt_title_id": "Vremya.Schastlivyh.S01E02",
+      "gt_start_ms": 762000,
+      "gt_end_ms": 821000,
+      "description": "одноглазый мужик, мужик с арбузом и две женщины разговаривают",
+      "episode_hit@1": false,
+      "episode_hit@3": true,
+      "episode_hit@5": true,
+      "scene_hit@1": false,
+      "scene_hit@3": false,
+      "scene_hit@5": true,
+      "scene_first_hit_rank": 5,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0059",
+          "start_ms": 448840,
+          "end_ms": 457400,
+          "score": 0.5925480769230769,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0280",
+          "start_ms": 2614880,
+          "end_ms": 2620200,
+          "score": 0.5416666666666666,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E02",
+          "scene_id": "Vremya.Schastlivyh.S01E02_s0217",
+          "start_ms": 1880720,
+          "end_ms": 1885880,
+          "score": 0.5291666666666667,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0111",
+          "start_ms": 1118600,
+          "end_ms": 1123560,
+          "score": 0.5121951219512195,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E02",
+          "scene_id": "Vremya.Schastlivyh.S01E02_s0094",
+          "start_ms": 797040,
+          "end_ms": 805360,
+          "score": 0.38596491228070173,
+          "episode_match": true,
+          "scene_overlap": true
+        }
+      ]
+    },
+    {
+      "query_id": "vs_s01e02_m02__q00",
+      "query": "взрыв ларька рядом с шиномонтажем",
+      "gt_scene_id": "vs_s01e02_m02",
+      "gt_title_id": "Vremya.Schastlivyh.S01E02",
+      "gt_start_ms": 827000,
+      "gt_end_ms": 877000,
+      "description": "взрыв ларька рядом с шиномонтажем",
+      "episode_hit@1": false,
+      "episode_hit@3": false,
+      "episode_hit@5": false,
+      "scene_hit@1": false,
+      "scene_hit@3": false,
+      "scene_hit@5": false,
+      "scene_first_hit_rank": null,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0122",
+          "start_ms": 991040,
+          "end_ms": 998360,
+          "score": 0.75,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0167",
+          "start_ms": 1610160,
+          "end_ms": 1618120,
+          "score": 0.5,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0050",
+          "start_ms": 373680,
+          "end_ms": 382280,
+          "score": 0.5,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0121",
+          "start_ms": 982640,
+          "end_ms": 991040,
+          "score": 0.4444444444444444,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0224",
+          "start_ms": 2042000,
+          "end_ms": 2048040,
+          "score": 0.3333333333333333,
+          "episode_match": false,
+          "scene_overlap": false
+        }
+      ]
+    },
+    {
+      "query_id": "vs_s01e02_m03__q00",
+      "query": "рабочее обсуждение выбора лого рекламной компании",
+      "gt_scene_id": "vs_s01e02_m03",
+      "gt_title_id": "Vremya.Schastlivyh.S01E02",
+      "gt_start_ms": 1851000,
+      "gt_end_ms": 1984000,
+      "description": "рабочее обсуждение выбора лого рекламной компании",
+      "episode_hit@1": true,
+      "episode_hit@3": true,
+      "episode_hit@5": true,
+      "scene_hit@1": true,
+      "scene_hit@3": true,
+      "scene_hit@5": true,
+      "scene_first_hit_rank": 1,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E02",
+          "scene_id": "Vremya.Schastlivyh.S01E02_s0212",
+          "start_ms": 1836440,
+          "end_ms": 1856960,
+          "score": 0.8333333333333333,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0179",
+          "start_ms": 1692480,
+          "end_ms": 1697840,
+          "score": 0.6025641025641025,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E02",
+          "scene_id": "Vremya.Schastlivyh.S01E02_s0229",
+          "start_ms": 1964360,
+          "end_ms": 1975480,
+          "score": 0.6,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E02",
+          "scene_id": "Vremya.Schastlivyh.S01E02_s0225",
+          "start_ms": 1933400,
+          "end_ms": 1945640,
+          "score": 0.5,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E02",
+          "scene_id": "Vremya.Schastlivyh.S01E02_s0227",
+          "start_ms": 1951000,
+          "end_ms": 1958640,
+          "score": 0.45,
+          "episode_match": true,
+          "scene_overlap": true
+        }
+      ]
+    },
+    {
+      "query_id": "vs_s01e01_m01__q00",
+      "query": "молодожены заходят в свою новую квартиру",
+      "gt_scene_id": "vs_s01e01_m01",
+      "gt_title_id": "Vremya.Schastlivyh.S01E01",
+      "gt_start_ms": 170000,
+      "gt_end_ms": 275000,
+      "description": "молодожены заходят в свою новую квартиру",
+      "episode_hit@1": true,
+      "episode_hit@3": true,
+      "episode_hit@5": true,
+      "scene_hit@1": false,
+      "scene_hit@3": false,
+      "scene_hit@5": false,
+      "scene_first_hit_rank": 8,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0009",
+          "start_ms": 111840,
+          "end_ms": 141440,
+          "score": 0.6944444444444445,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0140",
+          "start_ms": 1402560,
+          "end_ms": 1412120,
+          "score": 0.6434782608695653,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0244",
+          "start_ms": 2189960,
+          "end_ms": 2225200,
+          "score": 0.5787878787878787,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0141",
+          "start_ms": 1412120,
+          "end_ms": 1418680,
+          "score": 0.5249999999999999,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0037",
+          "start_ms": 402400,
+          "end_ms": 411600,
+          "score": 0.5208333333333334,
+          "episode_match": true,
+          "scene_overlap": false
+        }
+      ]
+    },
+    {
+      "query_id": "vs_s01e01_m02__q00",
+      "query": "мужчине подбирают костюм в ателье",
+      "gt_scene_id": "vs_s01e01_m02",
+      "gt_title_id": "Vremya.Schastlivyh.S01E01",
+      "gt_start_ms": 1623000,
+      "gt_end_ms": 1744000,
+      "description": "мужчине подбирают костюм в ателье",
+      "episode_hit@1": true,
+      "episode_hit@3": true,
+      "episode_hit@5": true,
+      "scene_hit@1": false,
+      "scene_hit@3": false,
+      "scene_hit@5": false,
+      "scene_first_hit_rank": 8,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0112",
+          "start_ms": 1123560,
+          "end_ms": 1128480,
+          "score": 1.1666666666666665,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0122",
+          "start_ms": 991040,
+          "end_ms": 998360,
+          "score": 0.592156862745098,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0121",
+          "start_ms": 982640,
+          "end_ms": 991040,
+          "score": 0.53125,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0085",
+          "start_ms": 677080,
+          "end_ms": 686000,
+          "score": 0.5263157894736842,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0113",
+          "start_ms": 1128480,
+          "end_ms": 1155560,
+          "score": 0.4166666666666667,
+          "episode_match": true,
+          "scene_overlap": false
+        }
+      ]
+    },
+    {
+      "query_id": "vs_s01e01_m03__q00",
+      "query": "лекция про коммунизм",
+      "gt_scene_id": "vs_s01e01_m03",
+      "gt_title_id": "Vremya.Schastlivyh.S01E01",
+      "gt_start_ms": 293000,
+      "gt_end_ms": 333000,
+      "description": "лекция про коммунизм",
+      "episode_hit@1": true,
+      "episode_hit@3": true,
+      "episode_hit@5": true,
+      "scene_hit@1": true,
+      "scene_hit@3": true,
+      "scene_hit@5": true,
+      "scene_first_hit_rank": 1,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0026",
+          "start_ms": 294800,
+          "end_ms": 308520,
+          "score": 1.0833333333333333,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0025",
+          "start_ms": 285920,
+          "end_ms": 294800,
+          "score": 1.0833333333333333,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0029",
+          "start_ms": 321520,
+          "end_ms": 328440,
+          "score": 0.5,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0027",
+          "start_ms": 308520,
+          "end_ms": 313880,
+          "score": 0.45,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0028",
+          "start_ms": 313880,
+          "end_ms": 321520,
+          "score": 0.3666666666666667,
+          "episode_match": true,
+          "scene_overlap": true
+        }
+      ]
+    },
+    {
+      "query_id": "vs_s01e03_m01__q00",
+      "query": "похороны на кладбище",
+      "gt_scene_id": "vs_s01e03_m01",
+      "gt_title_id": "Vremya.Schastlivyh.S01E03",
+      "gt_start_ms": 471000,
+      "gt_end_ms": 653000,
+      "description": "похороны на кладбище",
+      "episode_hit@1": true,
+      "episode_hit@3": true,
+      "episode_hit@5": true,
+      "scene_hit@1": false,
+      "scene_hit@3": false,
+      "scene_hit@5": true,
+      "scene_first_hit_rank": 5,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0058",
+          "start_ms": 426200,
+          "end_ms": 431160,
+          "score": 0.7428571428571429,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0121",
+          "start_ms": 951440,
+          "end_ms": 996440,
+          "score": 0.6875,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0110",
+          "start_ms": 819840,
+          "end_ms": 825720,
+          "score": 0.6268115942028986,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0059",
+          "start_ms": 431160,
+          "end_ms": 436480,
+          "score": 0.5166666666666666,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0067",
+          "start_ms": 476120,
+          "end_ms": 486720,
+          "score": 0.5,
+          "episode_match": true,
+          "scene_overlap": true
+        }
+      ]
+    },
+    {
+      "query_id": "vs_s01e03_m02__q00",
+      "query": "концерт в ночном клубе",
+      "gt_scene_id": "vs_s01e03_m02",
+      "gt_title_id": "Vremya.Schastlivyh.S01E03",
+      "gt_start_ms": 1290000,
+      "gt_end_ms": 1345000,
+      "description": "концерт в ночном клубе",
+      "episode_hit@1": true,
+      "episode_hit@3": true,
+      "episode_hit@5": true,
+      "scene_hit@1": false,
+      "scene_hit@3": false,
+      "scene_hit@5": true,
+      "scene_first_hit_rank": 4,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0082",
+          "start_ms": 588920,
+          "end_ms": 633920,
+          "score": 0.7857142857142857,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0087",
+          "start_ms": 658920,
+          "end_ms": 668000,
+          "score": 0.7636986301369864,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0086",
+          "start_ms": 650000,
+          "end_ms": 658920,
+          "score": 0.7435897435897436,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0161",
+          "start_ms": 1285960,
+          "end_ms": 1293920,
+          "score": 0.5,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0164",
+          "start_ms": 1307120,
+          "end_ms": 1315760,
+          "score": 0.3333333333333333,
+          "episode_match": true,
+          "scene_overlap": true
+        }
+      ]
+    },
+    {
+      "query_id": "vs_s01e03_m03__q00",
+      "query": "мужчина и девушка разговаривают в лифте",
+      "gt_scene_id": "vs_s01e03_m03",
+      "gt_title_id": "Vremya.Schastlivyh.S01E03",
+      "gt_start_ms": 880000,
+      "gt_end_ms": 916000,
+      "description": "мужчина и девушка разговаривают в лифте",
+      "episode_hit@1": false,
+      "episode_hit@3": false,
+      "episode_hit@5": false,
+      "scene_hit@1": false,
+      "scene_hit@3": false,
+      "scene_hit@5": false,
+      "scene_first_hit_rank": 6,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0163",
+          "start_ms": 1362360,
+          "end_ms": 1391960,
+          "score": 1.1111111111111112,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0096",
+          "start_ms": 962560,
+          "end_ms": 968040,
+          "score": 0.6,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0095",
+          "start_ms": 955600,
+          "end_ms": 962560,
+          "score": 0.4444444444444444,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0033",
+          "start_ms": 360280,
+          "end_ms": 374640,
+          "score": 0.34285714285714286,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0283",
+          "start_ms": 2634880,
+          "end_ms": 2640800,
+          "score": 0.3333333333333333,
+          "episode_match": false,
+          "scene_overlap": false
+        }
+      ]
+    },
+    {
+      "query_id": "vs_s01e04_m01__q00",
+      "query": "пикник под мостом за раскладным столом",
+      "gt_scene_id": "vs_s01e04_m01",
+      "gt_title_id": "Vremya.Schastlivyh.S01E04",
+      "gt_start_ms": 720000,
+      "gt_end_ms": 832000,
+      "description": "пикник под мостом за раскладным столом",
+      "episode_hit@1": true,
+      "episode_hit@3": true,
+      "episode_hit@5": true,
+      "scene_hit@1": false,
+      "scene_hit@3": true,
+      "scene_hit@5": true,
+      "scene_first_hit_rank": 2,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0246",
+          "start_ms": 2154880,
+          "end_ms": 2191160,
+          "score": 0.5,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0091",
+          "start_ms": 747920,
+          "end_ms": 762960,
+          "score": 0.5,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0272",
+          "start_ms": 2415360,
+          "end_ms": 2420400,
+          "score": 0.5,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0088",
+          "start_ms": 711200,
+          "end_ms": 735120,
+          "score": 0.37353829982919456,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0111",
+          "start_ms": 1118600,
+          "end_ms": 1123560,
+          "score": 0.3333333333333333,
+          "episode_match": false,
+          "scene_overlap": false
+        }
+      ]
+    },
+    {
+      "query_id": "vs_s01e04_m02__q00",
+      "query": "мужчина и женщина беседуют у моста сидя на лавке",
+      "gt_scene_id": "vs_s01e04_m02",
+      "gt_title_id": "Vremya.Schastlivyh.S01E04",
+      "gt_start_ms": 1010000,
+      "gt_end_ms": 1174000,
+      "description": "мужчина и женщина беседуют у моста сидя на лавке",
+      "episode_hit@1": true,
+      "episode_hit@3": true,
+      "episode_hit@5": true,
+      "scene_hit@1": false,
+      "scene_hit@3": true,
+      "scene_hit@5": true,
+      "scene_first_hit_rank": 3,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0264",
+          "start_ms": 2363640,
+          "end_ms": 2368760,
+          "score": 0.6428571428571428,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0246",
+          "start_ms": 2154880,
+          "end_ms": 2191160,
+          "score": 0.5,
+          "episode_match": true,
+          "scene_overlap": false
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0125",
+          "start_ms": 1010640,
+          "end_ms": 1020120,
+          "score": 0.5,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0033",
+          "start_ms": 360280,
+          "end_ms": 374640,
+          "score": 0.3502824858757062,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0262",
+          "start_ms": 2349840,
+          "end_ms": 2357360,
+          "score": 0.3333333333333333,
+          "episode_match": true,
+          "scene_overlap": false
+        }
+      ]
+    },
+    {
+      "query_id": "vs_s01e04_m03__q00",
+      "query": "два школьника дерутся под мостом",
+      "gt_scene_id": "vs_s01e04_m03",
+      "gt_title_id": "Vremya.Schastlivyh.S01E04",
+      "gt_start_ms": 1860000,
+      "gt_end_ms": 1890000,
+      "description": "два школьника дерутся под мостом",
+      "episode_hit@1": true,
+      "episode_hit@3": true,
+      "episode_hit@5": true,
+      "scene_hit@1": true,
+      "scene_hit@3": true,
+      "scene_hit@5": true,
+      "scene_first_hit_rank": 1,
+      "top_hits": [
+        {
+          "rank": 1,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0216",
+          "start_ms": 1878880,
+          "end_ms": 1885040,
+          "score": 0.6428571428571428,
+          "episode_match": true,
+          "scene_overlap": true
+        },
+        {
+          "rank": 2,
+          "title_id": "Vremya.Schastlivyh.S01E01",
+          "scene_id": "Vremya.Schastlivyh.S01E01_s0280",
+          "start_ms": 2614880,
+          "end_ms": 2620200,
+          "score": 0.5,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 3,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0280",
+          "start_ms": 2298200,
+          "end_ms": 2305720,
+          "score": 0.5,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 4,
+          "title_id": "Vremya.Schastlivyh.S01E03",
+          "scene_id": "Vremya.Schastlivyh.S01E03_s0292",
+          "start_ms": 2402440,
+          "end_ms": 2410920,
+          "score": 0.35374149659863946,
+          "episode_match": false,
+          "scene_overlap": false
+        },
+        {
+          "rank": 5,
+          "title_id": "Vremya.Schastlivyh.S01E04",
+          "scene_id": "Vremya.Schastlivyh.S01E04_s0215",
+          "start_ms": 1872440,
+          "end_ms": 1878880,
+          "score": 0.3333333333333333,
+          "episode_match": true,
+          "scene_overlap": true
+        }
+      ]
+    }
+  ]
+}

@@ -22,6 +22,7 @@ wheels/
 .DS_Store
 Thumbs.db
 
+.ipynb_checkpoints/
 
 .coverage
 # Secrets / credentials
@@ -30,3 +31,4 @@ Thumbs.db
 dataset
 output
 gigaam_v3
+test_infra

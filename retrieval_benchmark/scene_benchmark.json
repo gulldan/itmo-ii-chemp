@@ -1,0 +1,246 @@
+{
+  "version": 1,
+  "description": "Manual benchmark annotations for Video RAG scene retrieval.",
+  "items": [
+    {
+      "id": "vs_s01e02_m01",
+      "title_id": "Vremya.Schastlivyh.S01E02",
+      "episode_label": "S01E02",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E02.avi",
+      "start_tc": "00:12:42",
+      "end_tc": "00:13:41",
+      "start_ms": 762000,
+      "end_ms": 821000,
+      "description": "одноглазый мужик, мужик с арбузом и две женщины разговаривают",
+      "queries": [
+        "одноглазый мужик, мужик с арбузом и две женщины разговаривают"
+      ],
+      "tags": [
+        "dialogue",
+        "characters",
+        "watermelon"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vs_s01e02_m02",
+      "title_id": "Vremya.Schastlivyh.S01E02",
+      "episode_label": "S01E02",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E02.avi",
+      "start_tc": "00:13:47",
+      "end_tc": "00:14:37",
+      "start_ms": 827000,
+      "end_ms": 877000,
+      "description": "взрыв ларька рядом с шиномонтажем",
+      "queries": [
+        "взрыв ларька рядом с шиномонтажем"
+      ],
+      "tags": [
+        "explosion",
+        "street",
+        "kiosk"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vs_s01e02_m03",
+      "title_id": "Vremya.Schastlivyh.S01E02",
+      "episode_label": "S01E02",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E02.avi",
+      "start_tc": "00:30:51",
+      "end_tc": "00:33:04",
+      "start_ms": 1851000,
+      "end_ms": 1984000,
+      "description": "рабочее обсуждение выбора лого рекламной компании",
+      "queries": [
+        "рабочее обсуждение выбора лого рекламной компании"
+      ],
+      "tags": [
+        "office",
+        "meeting",
+        "logo"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vs_s01e01_m01",
+      "title_id": "Vremya.Schastlivyh.S01E01",
+      "episode_label": "S01E01",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E01.avi",
+      "start_tc": "00:02:50",
+      "end_tc": "00:04:35",
+      "start_ms": 170000,
+      "end_ms": 275000,
+      "description": "молодожены заходят в свою новую квартиру",
+      "queries": [
+        "молодожены заходят в свою новую квартиру"
+      ],
+      "tags": [
+        "newlyweds",
+        "apartment",
+        "arrival"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vs_s01e01_m02",
+      "title_id": "Vremya.Schastlivyh.S01E01",
+      "episode_label": "S01E01",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E01.avi",
+      "start_tc": "00:27:03",
+      "end_tc": "00:29:04",
+      "start_ms": 1623000,
+      "end_ms": 1744000,
+      "description": "мужчине подбирают костюм в ателье",
+      "queries": [
+        "мужчине подбирают костюм в ателье"
+      ],
+      "tags": [
+        "atelier",
+        "suit",
+        "fitting"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vs_s01e01_m03",
+      "title_id": "Vremya.Schastlivyh.S01E01",
+      "episode_label": "S01E01",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E01.avi",
+      "start_tc": "00:04:53",
+      "end_tc": "00:05:33",
+      "start_ms": 293000,
+      "end_ms": 333000,
+      "description": "лекция про коммунизм",
+      "queries": [
+        "лекция про коммунизм"
+      ],
+      "tags": [
+        "lecture",
+        "communism",
+        "speech"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vs_s01e03_m01",
+      "title_id": "Vremya.Schastlivyh.S01E03",
+      "episode_label": "S01E03",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E03.avi",
+      "start_tc": "00:07:51",
+      "end_tc": "00:10:53",
+      "start_ms": 471000,
+      "end_ms": 653000,
+      "description": "похороны на кладбище",
+      "queries": [
+        "похороны на кладбище"
+      ],
+      "tags": [
+        "funeral",
+        "cemetery",
+        "outdoor"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vs_s01e03_m02",
+      "title_id": "Vremya.Schastlivyh.S01E03",
+      "episode_label": "S01E03",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E03.avi",
+      "start_tc": "00:21:30",
+      "end_tc": "00:22:25",
+      "start_ms": 1290000,
+      "end_ms": 1345000,
+      "description": "концерт в ночном клубе",
+      "queries": [
+        "концерт в ночном клубе"
+      ],
+      "tags": [
+        "concert",
+        "nightclub",
+        "music"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vs_s01e03_m03",
+      "title_id": "Vremya.Schastlivyh.S01E03",
+      "episode_label": "S01E03",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E03.avi",
+      "start_tc": "00:14:40",
+      "end_tc": "00:15:16",
+      "start_ms": 880000,
+      "end_ms": 916000,
+      "description": "мужчина и девушка разговаривают в лифте",
+      "queries": [
+        "мужчина и девушка разговаривают в лифте"
+      ],
+      "tags": [
+        "elevator",
+        "dialogue",
+        "man-and-woman"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vs_s01e04_m01",
+      "title_id": "Vremya.Schastlivyh.S01E04",
+      "episode_label": "S01E04",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E04.avi",
+      "start_tc": "00:12:00",
+      "end_tc": "00:13:52",
+      "start_ms": 720000,
+      "end_ms": 832000,
+      "description": "пикник под мостом за раскладным столом",
+      "queries": [
+        "пикник под мостом за раскладным столом"
+      ],
+      "tags": [
+        "bridge",
+        "picnic",
+        "table"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vs_s01e04_m02",
+      "title_id": "Vremya.Schastlivyh.S01E04",
+      "episode_label": "S01E04",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E04.avi",
+      "start_tc": "00:16:50",
+      "end_tc": "00:19:34",
+      "start_ms": 1010000,
+      "end_ms": 1174000,
+      "description": "мужчина и женщина беседуют у моста сидя на лавке",
+      "queries": [
+        "мужчина и женщина беседуют у моста сидя на лавке"
+      ],
+      "tags": [
+        "bridge",
+        "bench",
+        "dialogue"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vs_s01e04_m03",
+      "title_id": "Vremya.Schastlivyh.S01E04",
+      "episode_label": "S01E04",
+      "video_file": "dataset/Vremya.Schastlivyh.S01E04.avi",
+      "start_tc": "00:31:00",
+      "end_tc": "00:31:30",
+      "start_ms": 1860000,
+      "end_ms": 1890000,
+      "description": "два школьника дерутся под мостом",
+      "queries": [
+        "два школьника дерутся под мостом"
+      ],
+      "tags": [
+        "bridge",
+        "fight",
+        "schoolboys"
+      ],
+      "source": "manual"
+    }
+  ]
+}
