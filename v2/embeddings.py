@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -24,6 +25,16 @@ def _pooling_last(hidden_state: torch.Tensor, attention_mask: torch.Tensor) -> t
     col = attention_mask.shape[1] - last_pos - 1
     row = torch.arange(hidden_state.shape[0], device=hidden_state.device)
     return hidden_state[row, col]
+
+
+def _split_vision_info(conversations: list[list[dict]]) -> tuple[Any, Any]:
+    """Normalize `process_vision_info` outputs across qwen-vl-utils versions."""
+    raw = cast("Any", process_vision_info(conversations))
+    if isinstance(raw, tuple):
+        images = raw[0] if len(raw) > 0 else None
+        video_inputs = raw[1] if len(raw) > 1 else None
+        return images, video_inputs
+    return raw, None
 
 
 def _make_conversation(
@@ -56,8 +67,9 @@ class MultimodalEncoder:
 
     def __init__(self, model_name: str = "Qwen/Qwen3-VL-Embedding-2B") -> None:
         print(f"Loading {model_name}...")
-        self.processor = AutoProcessor.from_pretrained(model_name, trust_remote_code=True, padding_side="right")
-        self.model = AutoModel.from_pretrained(model_name, trust_remote_code=True, dtype=torch.float16).to(DEVICE).eval()
+        self.processor = cast("Any", AutoProcessor.from_pretrained(model_name, trust_remote_code=True, padding_side="right"))
+        model = cast("Any", AutoModel.from_pretrained(model_name, trust_remote_code=True, dtype=torch.float16))
+        self.model = model.to(DEVICE).eval()
         self.dim: int = self.model.config.text_config.hidden_size
         print(f"Multimodal dim: {self.dim}")
 
@@ -72,7 +84,7 @@ class MultimodalEncoder:
             ``(N, dim)`` L2-normalized embeddings.
         """
         text_inputs = self.processor.apply_chat_template(conversations, add_generation_prompt=True, tokenize=False)
-        images, video_inputs = process_vision_info(conversations)
+        images, video_inputs = _split_vision_info(conversations)
         inputs = self.processor(
             text=text_inputs,
             images=images or None,

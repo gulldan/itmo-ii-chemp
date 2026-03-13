@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 from typing import Sequence
 
@@ -22,18 +23,22 @@ def run_ocr_on_keyframes(
         OCR text for each scene.
     """
     try:
-        from paddleocr import PaddleOCR
+        paddleocr = importlib.import_module("paddleocr")
     except ImportError:
         print("PaddleOCR not installed — skipping.")
         return ["" for _ in keyframe_paths]
 
-    ocr = PaddleOCR(use_angle_cls=True, lang="en", show_log=False)
+    ocr_cls = paddleocr.PaddleOCR
+    ocr = ocr_cls(use_angle_cls=True, lang="en", show_log=False)
     results: list[str] = []
 
     for frames in keyframe_paths:
         target = frames[len(frames) // 2] if frames else None
         if target and os.path.exists(target):
             img = cv2.imread(target)
+            if img is None:
+                results.append("")
+                continue
             if crop_bottom_pct > 0:
                 img = img[: int(img.shape[0] * (1 - crop_bottom_pct))]
             det = ocr.ocr(img, cls=True)

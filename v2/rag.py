@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Any, Sequence, cast
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -66,10 +66,9 @@ class RAGGenerator:
         max_new_tokens: int = 512,
     ) -> None:
         print(f"Loading LLM {model_name}...")
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
-        self.model = (
-            AutoModelForCausalLM.from_pretrained(model_name, trust_remote_code=True, torch_dtype=torch.float16).to(DEVICE).eval()
-        )
+        self.tokenizer = cast("Any", AutoTokenizer.from_pretrained(model_name, trust_remote_code=True))
+        model = cast("Any", AutoModelForCausalLM.from_pretrained(model_name, trust_remote_code=True, torch_dtype=torch.float16))
+        self.model = model.to(DEVICE).eval()
         self.max_new_tokens = max_new_tokens
         print("LLM ready")
 
@@ -99,7 +98,7 @@ class RAGGenerator:
             top_p=0.9,
         )
         new_tokens = output_ids[0][inputs["input_ids"].shape[1] :]
-        return self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
+        return cast("str", self.tokenizer.decode(new_tokens, skip_special_tokens=True)).strip()
 
     def answer(
         self,

@@ -25,6 +25,7 @@ uv run python -m v1.web --video path/to/video.mp4
 - **v1** — scene-level hybrid retrieval (e5 + SigLIP2 + BM25 → Qdrant → RRF). [Документация](docs/v1.md)
 - **v2** — multimodal reranking + RAG answers (Qwen3-VL-Embedding + Reranker + LLM). [Документация](docs/v2.md)
 - **v3** — multivector MaxSim (все кадры сцены, ColBERT-style late interaction). [Документация](docs/v3.md)
+- **v4** — v3 retrieval + lazy models + local vLLM-backed RAG. [Документация](docs/v4.md)
 
 ## Стек
 
@@ -35,10 +36,12 @@ uv, ruff, ty | PySceneDetect, GigaAM v3, Silero VAD, e5-large-instruct, SigLIP2,
 - [V1 — архитектура, пайплайн, запуск](docs/v1.md)
 - [V2 — multimodal reranking, RAG, evaluation](docs/v2.md)
 - [V3 — multivector MaxSim, all keyframes](docs/v3.md)
+- [V4 — local vLLM RAG, lazy loading, Kaggle-friendly retrieval](docs/v4.md)
 
 ## Roadmap
 
 - **Done:** scene cutting, GigaAM v3 + Silero VAD v6, OCR, 3-channel hybrid (BM25 + e5 + SigLIP), RRF
 - **Done:** Qwen3-VL-Reranker-2B top-20, Qwen3-VL-Embedding-2B, RAG answers (Qwen3.5-4B), MomentSeeker eval
 - **Done:** multivector MaxSim (ColBERT-style, все кадры сцены)
+- **Done:** v4 lazy serving + vLLM RAG backend
 - **Prod:** hot/cold tier, scalar quantization 4x, user-defined dims, A/B

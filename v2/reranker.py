@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Sequence
+from typing import Any, Sequence, cast
 
 import torch
 from qwen_vl_utils import process_vision_info
@@ -18,6 +18,16 @@ _SYSTEM_PROMPT = (
 )
 
 _DEFAULT_INSTRUCTION = "Retrieve images or text relevant to the user's query."
+
+
+def _split_vision_info(conversations: list[list[dict]]) -> tuple[Any, Any]:
+    """Normalize `process_vision_info` outputs across qwen-vl-utils versions."""
+    raw = cast("Any", process_vision_info(conversations))
+    if isinstance(raw, tuple):
+        images = raw[0] if len(raw) > 0 else None
+        video_inputs = raw[1] if len(raw) > 1 else None
+        return images, video_inputs
+    return raw, None
 
 
 def _make_rerank_conversation(
@@ -64,13 +74,10 @@ class VLReranker:
 
     def __init__(self, model_name: str = "Qwen/Qwen3-VL-Reranker-2B") -> None:
         print(f"Loading reranker {model_name}...")
-        self.processor = AutoProcessor.from_pretrained(model_name, trust_remote_code=True, padding_side="left")
+        self.processor = cast("Any", AutoProcessor.from_pretrained(model_name, trust_remote_code=True, padding_side="left"))
 
-        lm = (
-            Qwen3VLForConditionalGeneration.from_pretrained(model_name, trust_remote_code=True, dtype=torch.float16)
-            .to(DEVICE)
-            .eval()
-        )
+        lm = cast("Any", Qwen3VLForConditionalGeneration.from_pretrained(model_name, trust_remote_code=True, dtype=torch.float16))
+        lm = lm.to(DEVICE).eval()
         self.model = lm.model  # base transformer without LM head
 
         # Build scoring head from yes/no token weights
@@ -100,7 +107,7 @@ class VLReranker:
         """
         conv = _make_rerank_conversation(query, doc_text=doc_text, image_path=image_path)
         text_inputs = self.processor.apply_chat_template([conv], add_generation_prompt=True, tokenize=False)
-        images, video_inputs = process_vision_info([conv])
+        images, video_inputs = _split_vision_info([conv])
         inputs = self.processor(
             text=text_inputs,
             images=images or None,
