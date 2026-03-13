@@ -1,6 +1,19 @@
 import { startTransition, useEffect, useRef, useState } from "react";
 import * as React from "react";
-import { ArrowRight, Bookmark, Clapperboard, Film, Search, Sparkles, VolumeX } from "lucide-react";
+import { Gift, Play, Search, UserCircle2, X } from "lucide-react";
+import okkoLogo from "@/assets/okko-logo.svg";
+import okkoHero from "@/assets/okko-hero-center.jpg";
+import poster1 from "@/assets/poster-1.jpg";
+import poster2 from "@/assets/poster-2.jpg";
+import poster3 from "@/assets/poster-3.jpg";
+import poster4 from "@/assets/poster-4.jpg";
+import poster5 from "@/assets/poster-5.jpg";
+import poster6 from "@/assets/poster-6.jpg";
+import series1 from "@/assets/series-1.jpg";
+import series2 from "@/assets/series-2.jpg";
+import series3 from "@/assets/series-3.jpg";
+import series4 from "@/assets/series-4.jpg";
+import series5 from "@/assets/series-5.jpg";
 import sceneTitanic from "@/assets/scene-titanic.jpg";
 import sceneUp from "@/assets/scene-up.jpg";
 import sceneBladerunner from "@/assets/scene-bladerunner.jpg";
@@ -18,9 +31,12 @@ import clipShawshank from "@/assets/clip-shawshank.mp4";
 import clipInterstellar from "@/assets/clip-interstellar.mp4";
 import clipInception from "@/assets/clip-inception.mp4";
 
-/* ── 5 diverse demo scenarios ── */
+interface OkkoAISearchProps {
+  onClose: () => void;
+}
 
-// 1. Universally known — Титаник
+/* ── 5 demo scenarios ── */
+
 const SCENES_0 = [
   {
     movie: "Титаник",
@@ -89,7 +105,6 @@ const SCENES_0 = [
   },
 ];
 
-// 2. Animated — Вверх (мультик)
 const SCENES_1 = [
   {
     movie: "Вверх",
@@ -158,7 +173,6 @@ const SCENES_1 = [
   },
 ];
 
-// 3. Complex/vague query — неточная формулировка
 const SCENES_2 = [
   {
     movie: "Бегущий по лезвию 2049",
@@ -227,7 +241,6 @@ const SCENES_2 = [
   },
 ];
 
-// 4. Hyped/trending — Оппенгеймер
 const SCENES_3 = [
   {
     movie: "Оппенгеймер",
@@ -296,7 +309,6 @@ const SCENES_3 = [
   },
 ];
 
-// 5. Epic — Дюна
 const SCENES_4 = [
   {
     movie: "Дюна: Часть вторая",
@@ -365,7 +377,6 @@ const SCENES_4 = [
   },
 ];
 
-/* ── Clip mapping by image ── */
 const CLIP_MAP: Record<string, string> = {
   [sceneTitanic]: clipTitanic,
   [sceneUp]: clipUp,
@@ -379,241 +390,87 @@ const CLIP_MAP: Record<string, string> = {
 
 const ALL_SCENES = [SCENES_0, SCENES_1, SCENES_2, SCENES_3, SCENES_4];
 
-/* ── Scene Card — compact thumbnail, Okko-style hover popup ── */
 type SceneType = (typeof SCENES_0)[0];
 
-const SceneCard = ({
-  scene,
-  index,
-  showResults,
-}: {
-  scene: SceneType;
-  index: number;
-  showResults: boolean;
-}) => {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const hoverPlayTimerRef = useRef<number | null>(null);
-  const [hovering, setHovering] = useState(false);
-  const clip = CLIP_MAP[scene.image];
+type SearchCardItem = {
+  title: string;
+  image: string;
+  badges?: string[];
+  meta?: string[];
+  match?: number;
+  timestamp?: string;
+  clip?: string;
+  description?: string;
+};
 
-  const handleMouseEnter = () => {
-    setHovering(true);
-    if (hoverPlayTimerRef.current) {
-      clearTimeout(hoverPlayTimerRef.current);
-    }
-
-    if (videoRef.current) {
-      hoverPlayTimerRef.current = window.setTimeout(() => {
-        videoRef.current?.play().catch(() => {});
-      }, 120);
-    }
-  };
-
-  const handleMouseLeave = () => {
-    setHovering(false);
-    if (hoverPlayTimerRef.current) {
-      clearTimeout(hoverPlayTimerRef.current);
-      hoverPlayTimerRef.current = null;
-    }
-
-    if (videoRef.current) {
-      videoRef.current.pause();
-      videoRef.current.currentTime = 0;
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      if (hoverPlayTimerRef.current) {
-        clearTimeout(hoverPlayTimerRef.current);
-      }
-    };
-  }, []);
-
-  const confidenceColor =
-    scene.confidence >= 90
-      ? "bg-emerald-500"
-      : scene.confidence >= 70
-        ? "bg-primary"
-        : "bg-amber-500";
-
-  return (
-    <div
-      className={`relative transition-all duration-300 ${
-        showResults ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4"
-      } ${hovering ? "z-[120]" : "z-[1]"}`}
-      style={{ transitionDelay: `${index * 80 + 80}ms` }}
-    >
-      <div className="relative" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
-        {/* Base thumbnail card */}
-        <div className="relative aspect-[16/9] rounded-[10px] overflow-hidden cursor-pointer group">
-          <img
-            src={scene.image}
-            alt={scene.movie}
-            className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
-            loading="lazy"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
-
-          <div className="absolute top-[8px] left-[8px]">
-            <span
-              className={`px-[8px] py-[3px] rounded-[4px] text-[10px] font-bold text-foreground uppercase ${confidenceColor}`}
-            >
-              {scene.confidence}%
-            </span>
-          </div>
-
-          <div className="absolute bottom-[10px] left-[10px] right-[10px]">
-            <span className="text-[13px] font-semibold text-foreground leading-tight drop-shadow-lg">
-              {scene.movie}
-            </span>
-          </div>
-        </div>
-
-        {/* Hover popup: always mounted for smoother transitions */}
-        <div
-          className={`absolute left-1/2 -translate-x-1/2 top-[-18px] w-[calc(100%+44px)] min-w-[320px] rounded-xl overflow-hidden origin-top transition-all duration-200 ${
-            hovering
-              ? "opacity-100 scale-100 pointer-events-auto"
-              : "opacity-0 scale-[0.97] pointer-events-none"
-          }`}
-          style={{
-            background: "#1a1a1a",
-            boxShadow: "0 14px 48px rgba(0,0,0,0.72), 0 0 0 1px rgba(255,255,255,0.08)",
-          }}
-        >
-          <div className="relative aspect-video">
-            <img
-              src={scene.image}
-              alt={scene.movie}
-              className={`w-full h-full object-cover transition-opacity duration-200 ${hovering && clip ? "opacity-0" : "opacity-100"}`}
-              loading="lazy"
-            />
-            {clip && (
-              <video
-                ref={videoRef}
-                src={clip}
-                muted
-                loop
-                playsInline
-                preload="metadata"
-                className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${hovering ? "opacity-100" : "opacity-0"}`}
-              />
-            )}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
-
-            <div className="absolute top-2 left-2 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-black/60 backdrop-blur-sm">
-              <div className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-              <span className="text-[10px] font-medium text-foreground">Превью сцены</span>
-            </div>
-
-            <div className="absolute top-2 right-2">
-              <span
-                className={`px-2 py-0.5 rounded text-[11px] font-bold text-foreground ${confidenceColor}`}
-              >
-                {scene.confidence}%
-              </span>
-            </div>
-
-            <button className="absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/60 backdrop-blur-sm flex items-center justify-center">
-              <VolumeX className="w-3.5 h-3.5 text-foreground" />
-            </button>
-          </div>
-
-          <div className="px-4 pt-3 pb-4">
-            <h3 className="text-[16px] font-bold text-foreground leading-tight mb-1">
-              {scene.movie}
-            </h3>
-            <p className="text-[12px] text-foreground/60 leading-snug mb-3 line-clamp-2">
-              {scene.description}
-            </p>
-
-            <div className="flex items-center gap-2 mb-3">
-              <span className="inline-flex items-center justify-center min-w-[30px] h-[22px] rounded bg-emerald-600 text-[11px] font-bold text-foreground px-1.5">
-                {scene.rating}
-              </span>
-              <span className="text-[13px] text-muted-foreground">{scene.year}</span>
-              <span className="text-[13px] text-muted-foreground">{scene.genre}</span>
-              <span className="px-1.5 py-0.5 rounded text-[11px] font-medium text-muted-foreground border border-border">
-                {scene.age}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-[14px] font-semibold hover:bg-primary/90 transition-colors">
-                Подробнее
-              </button>
-              <button className="w-10 h-10 rounded-full bg-secondary/80 flex items-center justify-center hover:bg-secondary transition-colors">
-                <Bookmark className="w-4 h-4 text-foreground" />
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
+type SearchExample = {
+  label: string;
+  query: string;
+  sceneIndex: number;
 };
 
 const SEARCH_EXAMPLES = [
   {
-    title: "Король мира",
-    eyebrow: "Культовая реплика",
+    label: "Король мира",
     query: "Парень раскинул руки на корабле и кричит что он король мира",
-    description: "Если помните только эмоцию и один образ, AI Поиск всё равно найдёт момент.",
+    sceneIndex: 0,
   },
   {
-    title: "Самый грустный момент",
-    eyebrow: "По памяти",
+    label: "Свобода под дождём",
+    query: "Человек стоит под дождём с раскинутыми руками и чувствует свободу",
+    sceneIndex: 0,
+  },
+  {
+    label: "Карл и Элли",
     query: "Грустный момент в мультике, старик вспоминает жизнь с женой",
-    description: "Запрос можно сформулировать разговорно, без названия фильма и точных слов.",
+    sceneIndex: 1,
   },
   {
-    title: "Неоновый дождь",
-    eyebrow: "По атмосфере",
-    query: "Чувак стоит под дождём в каком-то неоновом городе и философствует",
-    description: "Можно искать настроение, визуальный мотив или даже смутное ощущение от сцены.",
+    label: "Жизнь без слов",
+    query: "Мультфильм где без слов показывают всю жизнь пары от молодости до старости",
+    sceneIndex: 1,
   },
   {
-    title: "Испытание Тринити",
-    eyebrow: "По событию",
-    query: "Взрыв атомной бомбы, учёный в шоке от того что создал",
-    description: "Работает и для громких сцен, где в памяти осталось только событие и контекст.",
-  },
-  {
-    title: "Песчаный червь",
-    eyebrow: "По зрелищу",
-    query: "Гигантский червь в пустыне, парень едет на нём верхом",
-    description: "Запрос по одному яркому кадру быстро возвращает сцену с таймкодом.",
-  },
-] as const;
-
-const HERO_POSTERS = [
-  {
-    image: sceneOppenheimer,
-    movie: "Оппенгеймер",
-    label: "Тринити",
-    timestamp: "02:05:30",
-    className: "left-[2%] top-[14%] h-[300px] w-[190px] rotate-[-8deg] md:h-[350px] md:w-[220px]",
-    glow: "rgba(123, 47, 191, 0.38)",
-  },
-  {
-    image: sceneBladerunner,
-    movie: "Бегущий по лезвию 2049",
     label: "Неоновый дождь",
-    timestamp: "01:34:50",
-    className:
-      "left-[28%] top-[4%] z-20 h-[340px] w-[214px] rotate-[-2deg] md:h-[408px] md:w-[258px]",
-    glow: "rgba(34, 197, 94, 0.25)",
+    query: "Чувак стоит под дождём в каком-то неоновом городе и философствует",
+    sceneIndex: 2,
   },
   {
-    image: sceneDune,
-    movie: "Дюна: Часть вторая",
-    label: "Песчаный червь",
-    timestamp: "01:28:15",
-    className: "right-[0%] top-[12%] h-[310px] w-[194px] rotate-[8deg] md:h-[364px] md:w-[228px]",
-    glow: "rgba(249, 115, 22, 0.3)",
+    label: "Кто я такой",
+    query: "Одинокий герой в футуристическом городе размышляет что значит быть настоящим",
+    sceneIndex: 2,
   },
-] as const;
+  {
+    label: "Испытание Тринити",
+    query: "Взрыв атомной бомбы, учёный в шоке от того что создал",
+    sceneIndex: 3,
+  },
+  {
+    label: "Я стал смертью",
+    query: "Учёный смотрит на первый ядерный взрыв и понимает что натворил",
+    sceneIndex: 3,
+  },
+  {
+    label: "Песчаный червь",
+    query: "Гигантский червь в пустыне, парень едет на нём верхом",
+    sceneIndex: 4,
+  },
+  {
+    label: "IMAX пески",
+    query: "Эпическая сцена в пустыне где герой оседлал огромного червя",
+    sceneIndex: 4,
+  },
+  {
+    label: "Чёрная дыра",
+    query: "Корабль подлетает к чёрной дыре и всё выглядит космически огромным",
+    sceneIndex: 4,
+  },
+  {
+    label: "Волчок на столе",
+    query: "Финал фильма где крутится волчок и непонятно сон это или нет",
+    sceneIndex: 2,
+  },
+] satisfies SearchExample[];
 
 const SEARCH_KEYWORDS = [
   ["кораб", "король мира", "джек", "роза", "титаник", "носу"],
@@ -622,6 +479,56 @@ const SEARCH_KEYWORDS = [
   ["атом", "бомб", "учен", "оппенг", "тринити", "взрыв", "разрушител"],
   ["черв", "пустын", "дюна", "пол", "верхом", "песчан"],
 ] as const;
+
+const POPULAR_SEARCHES: SearchCardItem[] = [
+  { title: "Горничная", image: poster4, badges: ["ПРЕМЬЕРА"] },
+  { title: "Встать на ноги", image: series1, badges: ["НОВАЯ СЕРИЯ"] },
+  { title: "Секс. До и после", image: series5 },
+  { title: "Праздники", image: series2 },
+  { title: "Постучись в мою дверь 2", image: poster2, badges: ["НОВАЯ СЕРИЯ"] },
+  { title: "На льду", image: okkoHero, badges: ["ПРЕМЬЕРА"] },
+];
+
+const POPULAR_OKKO: SearchCardItem[] = [
+  { title: "Трофей", image: poster1 },
+  { title: "Возвращение в Сайлент Хилл", image: poster3 },
+  { title: "Дикий робот", image: poster5 },
+  { title: "Последний дом", image: poster6 },
+  { title: "Солнце, море, два ствола", image: series4, badges: ["НОВАЯ СЕРИЯ"] },
+  { title: "Мотай!", image: series3, badges: ["ПРЕМЬЕРА"] },
+];
+
+const pageSectionClassName = "mx-auto max-w-[1400px] px-6 md:px-8";
+
+const pluralize = (count: number, forms: [string, string, string]) => {
+  const remainder10 = count % 10;
+  const remainder100 = count % 100;
+
+  if (remainder10 === 1 && remainder100 !== 11) {
+    return forms[0];
+  }
+
+  if (remainder10 >= 2 && remainder10 <= 4 && (remainder100 < 12 || remainder100 > 14)) {
+    return forms[1];
+  }
+
+  return forms[2];
+};
+
+const formatResultsCount = (count: number) =>
+  `${count} ${pluralize(count, ["совпадение", "совпадения", "совпадений"])}`;
+
+const getConfidenceTone = (confidence: number) => {
+  if (confidence >= 90) {
+    return "bg-[#7d65ee] text-white";
+  }
+
+  if (confidence >= 70) {
+    return "bg-[#7d65ee]/70 text-white";
+  }
+
+  return "bg-white/20 text-white";
+};
 
 const resolveSceneIndex = (value: string) => {
   const normalized = value.toLowerCase();
@@ -646,50 +553,349 @@ const resolveSceneIndex = (value: string) => {
   return bestScore > 0 ? bestIndex : 0;
 };
 
-const HeroMomentCard = ({
-  image,
-  movie,
-  label,
-  timestamp,
-  className,
-  glow,
+const dedupeScenes = (scenes: SceneType[]) =>
+  scenes.filter(
+    (scene, index, array) => index === array.findIndex((item) => item.image === scene.image),
+  );
+
+const sceneToCardItem = (scene: SceneType): SearchCardItem => {
+  const clip = CLIP_MAP[scene.image];
+
+  return {
+    title: scene.movie,
+    image: scene.image,
+    match: scene.confidence,
+    timestamp: scene.timestamp,
+    description: scene.description,
+    meta: [scene.rating, String(scene.year), scene.genre, scene.age],
+    ...(clip ? { clip } : {}),
+  };
+};
+
+const SearchHeader = ({
+  query,
+  onClose,
+  onQueryChange,
+  onSubmit,
+  inputRef,
 }: {
-  image: string;
-  movie: string;
-  label: string;
-  timestamp: string;
-  className: string;
-  glow: string;
+  query: string;
+  onClose: () => void;
+  onQueryChange: (value: string) => void;
+  onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
+  inputRef: React.RefObject<HTMLInputElement | null>;
 }) => (
-  <div
-    className={`absolute overflow-hidden rounded-[28px] border border-white/10 bg-[#111111] shadow-[0_30px_90px_rgba(0,0,0,0.45)] ${className}`}
-    style={{ boxShadow: `0 30px 90px rgba(0,0,0,0.5), 0 0 80px ${glow}` }}
-  >
-    <img src={image} alt={movie} className="h-full w-full object-cover" draggable={false} />
-    <div className="absolute inset-0 bg-gradient-to-t from-black via-black/10 to-transparent" />
-    <div className="absolute left-4 top-4 rounded-full border border-white/15 bg-black/45 px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-white/85 backdrop-blur-md">
-      {label}
-    </div>
-    <div className="absolute inset-x-0 bottom-0 p-4">
-      <div className="rounded-[20px] border border-white/10 bg-black/45 p-4 backdrop-blur-md">
-        <div className="mb-1 text-[16px] font-semibold text-white">{movie}</div>
-        <div className="flex items-center justify-between text-[12px] text-white/65">
-          <span>Найденный момент</span>
-          <span>{timestamp}</span>
+  <header className="fixed inset-x-0 top-0 z-50 bg-black">
+    <form
+      onSubmit={onSubmit}
+      className="mx-auto flex h-[92px] max-w-[1400px] items-center gap-5 px-6 md:px-8"
+    >
+      <button type="button" onClick={onClose} className="shrink-0" aria-label="OKKO">
+        <img src={okkoLogo} alt="Okko" className="h-[34px] w-auto brightness-0 invert" />
+      </button>
+
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-4 border-b border-white/10 pb-3">
+          <Search className="h-8 w-8 shrink-0 text-white" />
+          <input
+            ref={inputRef}
+            value={query}
+            onChange={(event) => onQueryChange(event.target.value)}
+            placeholder="Название фильма, сериала или имя актёра, режиссёра"
+            className="w-full bg-transparent text-[22px] font-medium text-white outline-none placeholder:text-white/40"
+          />
         </div>
       </div>
+
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Закрыть поиск"
+        className="inline-flex h-11 w-11 items-center justify-center rounded-full text-white/72 transition-colors hover:bg-white/[0.04] hover:text-white"
+      >
+        <X className="h-7 w-7" />
+      </button>
+
+      <button className="hidden items-center gap-3 text-[18px] font-semibold text-white/70 transition-colors hover:text-white md:inline-flex">
+        <Gift className="h-6 w-6" />
+        Ввести промокод
+      </button>
+
+      <button className="inline-flex items-center gap-3 text-[18px] font-semibold text-white/70 transition-colors hover:text-white">
+        <UserCircle2 className="h-6 w-6" />
+        <span className="hidden sm:inline">Войти</span>
+      </button>
+    </form>
+  </header>
+);
+
+const SearchRow = ({
+  title,
+  items,
+  showResults = true,
+}: {
+  title: string;
+  items: SearchCardItem[];
+  showResults?: boolean;
+}) => (
+  <section className="mt-8">
+    <h2 className="mb-4 text-[24px] font-semibold tracking-[-0.05em] text-white md:text-[30px]">
+      {title}
+    </h2>
+    <div className="flex gap-2.5 overflow-x-auto overflow-y-visible py-2 pr-6 no-scrollbar overscroll-x-contain [-webkit-overflow-scrolling:touch] [transform:translateZ(0)]">
+      {items.map((item, index) => (
+        <SearchCard
+          key={`${title}-${item.title}-${item.image}`}
+          item={item}
+          index={index}
+          showResults={showResults}
+        />
+      ))}
     </div>
+  </section>
+);
+
+const SearchCard = ({
+  item,
+  index,
+  showResults,
+}: {
+  item: SearchCardItem;
+  index: number;
+  showResults: boolean;
+}) => {
+  const [hovered, setHovered] = useState(false);
+  const [previewVisible, setPreviewVisible] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) {
+        clearTimeout(hoverTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const node = videoRef.current;
+    if (!node || !item.clip || !previewVisible) {
+      return;
+    }
+
+    node.currentTime = 0;
+    node.play().catch(() => {});
+
+    return () => {
+      node.pause();
+      node.currentTime = 0;
+    };
+  }, [previewVisible, item.clip]);
+
+  const handlePointerEnter = () => {
+    setHovered(true);
+
+    if (!item.clip) {
+      return;
+    }
+
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current);
+    }
+
+    hoverTimerRef.current = window.setTimeout(() => {
+      setPreviewVisible(true);
+    }, 80);
+  };
+
+  const handlePointerLeave = () => {
+    setHovered(false);
+    setPreviewVisible(false);
+
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
+
+  return (
+    <article
+      className={`w-[272px] shrink-0 transform-gpu rounded-[10px] border border-white/8 bg-[#111114] transition-[transform,box-shadow,border-color,opacity] duration-200 ease-out [contain:layout_paint] will-change-transform md:w-[296px] lg:w-[320px] ${
+        showResults ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"
+      } ${hovered ? "z-10 -translate-y-2 scale-[1.05] border-white/16 shadow-[0_0_20px_rgba(0,0,0,0.7)]" : ""}`}
+      style={{ transitionDelay: `${index * 50}ms` }}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
+    >
+      <div className="relative aspect-[16/9] overflow-hidden rounded-[10px]">
+        <img
+          src={item.image}
+          alt={item.title}
+          loading="lazy"
+          decoding="async"
+          className={`h-full w-full object-cover transition-[transform,opacity] duration-300 ${
+            previewVisible && item.clip ? "scale-[1.025] opacity-0" : "scale-100 opacity-100"
+          }`}
+        />
+        {item.clip && previewVisible ? (
+          <video
+            ref={videoRef}
+            src={item.clip}
+            poster={item.image}
+            muted
+            loop
+            playsInline
+            preload="none"
+            className={`absolute inset-0 h-full w-full object-cover transition-[transform,opacity] duration-300 ${
+              previewVisible ? "scale-[1.025] opacity-100" : "scale-100 opacity-0"
+            }`}
+          />
+        ) : null}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+
+        {/* Play button */}
+        <div
+          className={`absolute inset-0 flex items-center justify-center transition-opacity duration-200 ${hovered ? "opacity-100" : "opacity-0"}`}
+        >
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white/20 backdrop-blur-sm">
+            <Play className="h-5 w-5 fill-white text-white" />
+          </div>
+        </div>
+
+        <div className="absolute left-3 top-3 flex flex-wrap gap-2">
+          {item.match != null ? (
+            <span
+              className={`rounded-md px-2.5 py-1 text-[11px] font-bold ${getConfidenceTone(item.match)}`}
+            >
+              {item.match}%
+            </span>
+          ) : (
+            item.badges?.map((badge) => (
+              <span
+                key={`${item.title}-${badge}`}
+                className="rounded-md bg-[#7d65ee] px-2.5 py-1 text-[11px] font-bold uppercase text-white"
+              >
+                {badge}
+              </span>
+            ))
+          )}
+        </div>
+
+        {item.timestamp ? (
+          <div className="absolute right-3 top-3 rounded-md border border-white/12 bg-black/50 px-2.5 py-1 text-[11px] font-medium text-white/76">
+            {item.timestamp}
+          </div>
+        ) : null}
+
+        <div className="absolute inset-x-0 bottom-0 p-3.5">
+          <div className="text-[17px] font-semibold leading-tight tracking-[-0.03em] text-white">
+            {item.title}
+          </div>
+          {item.meta ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-white/64">
+              {item.meta.map((entry) =>
+                /^\d\.\d$/.test(entry) ? (
+                  <span
+                    key={`${item.title}-${entry}`}
+                    className="rounded-[4px] bg-[#16a34a] px-1.5 py-0.5 text-[10px] font-bold text-white"
+                  >
+                    {entry}
+                  </span>
+                ) : (
+                  <span key={`${item.title}-${entry}`}>{entry}</span>
+                ),
+              )}
+            </div>
+          ) : null}
+          {item.description ? (
+            <p
+              className={`mt-2 line-clamp-2 text-[12px] leading-[1.4] text-white/50 transition-opacity duration-200 ${hovered ? "opacity-100" : "opacity-0"}`}
+            >
+              {item.description}
+            </p>
+          ) : null}
+        </div>
+      </div>
+    </article>
+  );
+};
+
+const SearchSkeletonRow = ({ title }: { title: string }) => (
+  <section className="mt-8">
+    <h2 className="mb-4 text-[24px] font-semibold tracking-[-0.05em] text-white md:text-[30px]">
+      {title}
+    </h2>
+    <div className="flex gap-2.5 overflow-x-auto pb-2 pr-6 no-scrollbar overscroll-x-contain">
+      {[0, 1, 2, 3].map((item) => (
+        <div
+          key={`${title}-${item}`}
+          className="w-[272px] shrink-0 overflow-hidden rounded-[10px] border border-white/8 bg-[#111114] md:w-[296px] lg:w-[320px]"
+        >
+          <div className="aspect-[16/9] animate-pulse bg-white/[0.04]" />
+        </div>
+      ))}
+    </div>
+  </section>
+);
+
+const ExampleRail = ({
+  examples,
+  activeExampleIndex,
+  onExampleSelect,
+}: {
+  examples: SearchExample[];
+  activeExampleIndex: number | null;
+  onExampleSelect: (index: number) => void;
+}) => (
+  <section className="pt-6">
+    <div className="mb-3 text-[14px] font-medium text-white/42">Примеры запросов</div>
+    <div className="flex gap-2 overflow-x-auto pb-2 pr-6 no-scrollbar overscroll-x-contain">
+      {examples.map((example, index) => (
+        <button
+          key={example.query}
+          type="button"
+          onClick={() => onExampleSelect(index)}
+          className={`shrink-0 rounded-full border px-4 py-2 text-[14px] font-medium transition-colors ${
+            activeExampleIndex === index
+              ? "border-white/16 bg-white/[0.08] text-white"
+              : "border-white/8 bg-white/[0.02] text-white/60 hover:border-white/14 hover:text-white"
+          }`}
+        >
+          {example.label}
+        </button>
+      ))}
+    </div>
+  </section>
+);
+
+const SearchResultMeta = ({
+  searching,
+  matchesCount,
+}: {
+  searching: boolean;
+  matchesCount: number;
+}) => (
+  <div className="mb-6 flex flex-wrap items-center gap-3">
+    <div
+      className={`rounded-full px-4 py-2 text-[13px] font-semibold ${
+        searching
+          ? "border border-white/10 bg-white/[0.03] text-white/72"
+          : "border border-[#7d65ee]/20 bg-[#7d65ee]/10 text-[#7d65ee]"
+      }`}
+    >
+      {searching ? "Ищем совпадения" : formatResultsCount(matchesCount)}
+    </div>
+    {!searching && <div className="text-[14px] text-white/42">Результаты по описанию сцены</div>}
   </div>
 );
 
-const OkkoAISearch = () => {
+const OkkoAISearch = ({ onClose }: OkkoAISearchProps) => {
   const [query, setQuery] = useState("");
   const [phase, setPhase] = useState<"idle" | "typing" | "ready" | "searching" | "results">("idle");
-  const [queryIndex, setQueryIndex] = useState<number>(0);
-  const [activeExample, setActiveExample] = useState(0);
+  const [queryIndex, setQueryIndex] = useState(0);
   const [showResults, setShowResults] = useState(false);
+  const [activeExampleIndex, setActiveExampleIndex] = useState<number | null>(0);
   const timerRefs = useRef<number[]>([]);
-  const composerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -707,28 +913,23 @@ const OkkoAISearch = () => {
     return id;
   }, []);
 
-  const focusComposer = React.useCallback(
-    (delay = 0) => {
-      addTimer(() => {
-        composerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-        addTimer(() => inputRef.current?.focus(), 220);
-      }, delay);
-    },
-    [addTimer],
-  );
+  const DEMO_SEQUENCE = React.useMemo(() => [0, 2, 4, 6, 8, 10, 11], []);
+
+  const autoplayRef = useRef(true);
+  const demoStepRef = useRef(0);
 
   const runDemo = React.useCallback(
-    (idx: number) => {
-      const example = SEARCH_EXAMPLES[idx];
+    (index: number, autoAdvance = false) => {
+      const example = SEARCH_EXAMPLES[index];
       if (!example) {
         return;
       }
 
       clearTimers();
-      setActiveExample(idx);
-      setQueryIndex(idx);
       setShowResults(false);
       setPhase("typing");
+      setQueryIndex(example.sceneIndex);
+      setActiveExampleIndex(index);
       setQuery("");
 
       let charIndex = 0;
@@ -736,22 +937,32 @@ const OkkoAISearch = () => {
         if (charIndex < example.query.length) {
           setQuery(example.query.slice(0, charIndex + 1));
           charIndex += 1;
-          addTimer(typeNext, 24 + Math.random() * 18);
+          addTimer(typeNext, 18 + Math.random() * 12);
           return;
         }
 
-        addTimer(() => setPhase("searching"), 320);
+        addTimer(() => setPhase("searching"), 240);
         addTimer(() => {
           startTransition(() => {
             setPhase("results");
             setShowResults(true);
           });
-        }, 1320);
+
+          if (autoAdvance && autoplayRef.current) {
+            addTimer(() => {
+              if (!autoplayRef.current) {
+                return;
+              }
+              demoStepRef.current = (demoStepRef.current + 1) % DEMO_SEQUENCE.length;
+              runDemo(DEMO_SEQUENCE[demoStepRef.current]!, true);
+            }, 5000);
+          }
+        }, 980);
       };
 
-      addTimer(typeNext, 260);
+      addTimer(typeNext, 180);
     },
-    [addTimer, clearTimers],
+    [addTimer, clearTimers, DEMO_SEQUENCE],
   );
 
   const runSearch = React.useCallback(
@@ -762,328 +973,151 @@ const OkkoAISearch = () => {
       }
 
       clearTimers();
+      const matchedExampleIndex = SEARCH_EXAMPLES.findIndex(
+        (example) => example.query === nextQuery,
+      );
       setQuery(nextQuery);
       setQueryIndex(resolveSceneIndex(nextQuery));
-      setActiveExample(resolveSceneIndex(nextQuery));
-      setPhase("searching");
+      setActiveExampleIndex(matchedExampleIndex >= 0 ? matchedExampleIndex : null);
       setShowResults(false);
-
-      const nextIndex = resolveSceneIndex(nextQuery);
+      setPhase("searching");
 
       addTimer(() => {
         startTransition(() => {
-          setQueryIndex(nextIndex);
           setPhase("results");
           setShowResults(true);
         });
-      }, 1100);
+      }, 900);
     },
     [addTimer, clearTimers, query],
   );
 
-  const runDemoCycle = React.useCallback(
-    (idx: number) => {
-      runDemo(idx);
-      addTimer(() => {
-        runDemoCycle((idx + 1) % SEARCH_EXAMPLES.length);
-      }, 9000);
-    },
-    [addTimer, runDemo],
-  );
-
   useEffect(() => {
-    const id = addTimer(() => runDemoCycle(0), 1200);
+    const id = window.setTimeout(() => {
+      inputRef.current?.focus();
+      demoStepRef.current = 0;
+      autoplayRef.current = true;
+      runDemo(DEMO_SEQUENCE[0]!, true);
+    }, 700);
     return () => clearTimeout(id);
-  }, [addTimer, runDemoCycle]);
-
-  const handleExampleClick = React.useCallback(
-    (idx: number) => {
-      runDemo(idx);
-      focusComposer(120);
-    },
-    [focusComposer, runDemo],
-  );
+  }, [runDemo, DEMO_SEQUENCE]);
 
   const handleSubmit = React.useCallback(
     (event: React.FormEvent<HTMLFormElement>) => {
       event.preventDefault();
+      autoplayRef.current = false;
       runSearch();
     },
     [runSearch],
   );
 
-  const currentScenes = ALL_SCENES[queryIndex] ?? ALL_SCENES[0] ?? [];
-  const previewScenes = currentScenes.slice(0, 3);
-  const statusLabel =
-    phase === "typing"
-      ? "Печатаем запрос"
-      : phase === "searching"
-        ? "Ищем совпадения"
-        : phase === "results"
-          ? "Лучшие совпадения"
-          : phase === "ready"
-            ? "Ваш запрос"
-            : "Нажмите на пример";
+  const handleQueryChange = React.useCallback(
+    (value: string) => {
+      autoplayRef.current = false;
+      clearTimers();
+      setQuery(value);
+      setActiveExampleIndex(null);
+      setPhase(value.trim() ? "ready" : "idle");
+      setShowResults(false);
+    },
+    [clearTimers],
+  );
+
+  const matchedScenes = dedupeScenes(ALL_SCENES[queryIndex] ?? ALL_SCENES[0] ?? []);
+  const matchedCards = matchedScenes.map(sceneToCardItem);
+
+  const usedImages = new Set(matchedScenes.map((s) => s.image));
+
+  const RELATED_META: string[][] = [
+    ["7.6", "2025", "Триллер", "18+"],
+    ["8.1", "2026", "Драма", "18+"],
+    ["7.8", "2025", "Драма", "18+"],
+    ["7.7", "2025", "Комедия", "16+"],
+    ["7.4", "2024", "Мелодрама", "16+"],
+    ["7.9", "2026", "Драма", "18+"],
+    ["8.0", "2025", "Триллер", "16+"],
+    ["7.2", "2024", "Ужасы", "18+"],
+    ["8.2", "2024", "Мультфильм", "6+"],
+    ["7.5", "2025", "Драма", "16+"],
+    ["7.9", "2025", "Комедия", "18+"],
+    ["8.4", "2026", "Комедия", "18+"],
+  ];
+
+  const relatedPool = [...POPULAR_SEARCHES, ...POPULAR_OKKO].filter(
+    (item) => !usedImages.has(item.image),
+  );
+
+  const relatedCards: SearchCardItem[] = relatedPool.map((item, i) => ({
+    title: item.title,
+    image: item.image,
+    match: Math.max(12, 38 - i * 3 + ((i * 5) % 7)),
+    meta: RELATED_META[i % RELATED_META.length] ?? RELATED_META[0]!,
+  }));
+
+  const relatedImages = new Set(relatedPool.map((item) => item.image));
+
+  const otherScenes = dedupeScenes(
+    ALL_SCENES.flat().filter(
+      (scene) => !usedImages.has(scene.image) && !relatedImages.has(scene.image),
+    ),
+  );
+
+  const extraCards: SearchCardItem[] = otherScenes.map((scene, i) => {
+    const card = sceneToCardItem(scene);
+    card.match = Math.max(5, 28 - i * 5 + ((i * 3) % 6));
+    return card;
+  });
 
   return (
-    <div className="relative min-h-screen overflow-hidden bg-[#050505] pt-[60px]">
-      <div className="pointer-events-none absolute inset-0">
-        <div className="absolute left-[-10%] top-[88px] h-[420px] w-[420px] rounded-full bg-[#7b2fbf]/18 blur-[120px]" />
-        <div className="absolute right-[-6%] top-[120px] h-[360px] w-[360px] rounded-full bg-emerald-400/12 blur-[110px]" />
-        <div className="absolute left-[42%] top-[140px] h-[260px] w-[260px] rounded-full bg-orange-500/12 blur-[90px]" />
-        <div className="absolute inset-x-0 top-[260px] h-[420px] bg-gradient-to-b from-transparent via-black/30 to-[#050505]" />
-      </div>
+    <div className="min-h-screen bg-black text-white">
+      <SearchHeader
+        query={query}
+        onClose={() => {
+          clearTimers();
+          onClose();
+        }}
+        onQueryChange={handleQueryChange}
+        onSubmit={handleSubmit}
+        inputRef={inputRef}
+      />
 
-      <div className="px-6 pb-6 pt-8 md:px-14">
-        <section className="relative mx-auto max-w-[1400px] overflow-hidden rounded-[34px] border border-white/8 bg-[#060606] px-6 py-7 shadow-[0_32px_120px_rgba(0,0,0,0.45)] md:px-10 md:py-10">
-          <div className="absolute inset-0 bg-[radial-gradient(circle_at_22%_26%,rgba(123,47,191,0.28),transparent_26%),radial-gradient(circle_at_78%_24%,rgba(34,197,94,0.16),transparent_20%),radial-gradient(circle_at_60%_65%,rgba(249,115,22,0.18),transparent_22%)]" />
-          <div className="absolute inset-0 bg-[linear-gradient(120deg,rgba(255,255,255,0.03),transparent_28%,transparent_72%,rgba(255,255,255,0.02))]" />
+      <main className="pb-16 pt-[108px]">
+        {phase === "results" || phase === "searching" ? (
+          <section className={`${pageSectionClassName} pt-4`}>
+            <SearchResultMeta
+              searching={phase === "searching"}
+              matchesCount={matchedCards.length}
+            />
 
-          <div className="relative grid items-center gap-10 lg:grid-cols-[minmax(0,0.76fr)_minmax(0,1.24fr)]">
-            <div className="max-w-[520px]">
-              <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] px-3 py-2 backdrop-blur-xl">
-                <Sparkles className="h-4 w-4 text-primary" />
-                <span className="text-[12px] font-semibold uppercase tracking-[0.2em] text-white/72">
-                  AI Поиск Okko
-                </span>
-              </div>
-
-              <h1 className="max-w-[10ch] text-[42px] font-semibold leading-[0.95] text-white md:text-[64px]">
-                Вспомнили момент?
-                <span className="block bg-gradient-to-r from-white via-white to-white/45 bg-clip-text text-transparent">
-                  AI найдёт его.
-                </span>
-              </h1>
-
-              <p className="mt-4 max-w-[430px] text-[16px] leading-[1.55] text-white/62 md:text-[18px]">
-                Печатаем запрос, показываем лучшие совпадения и проценты релевантности.
-              </p>
-
-              <div className="mt-6 flex flex-wrap gap-2">
-                {SEARCH_EXAMPLES.map((example, index) => (
-                  <button
-                    key={example.title}
-                    onClick={() => handleExampleClick(index)}
-                    className={`rounded-full border px-4 py-2 text-[13px] font-medium transition-all duration-200 ${
-                      activeExample === index && (phase === "typing" || phase === "results")
-                        ? "border-primary/40 bg-primary/14 text-white"
-                        : "border-white/10 bg-white/[0.04] text-white/70 hover:border-white/16 hover:bg-white/[0.06] hover:text-white"
-                    }`}
-                  >
-                    {example.title}
-                  </button>
-                ))}
-              </div>
-
-              <button
-                onClick={() => {
-                  clearTimers();
-                  focusComposer(0);
-                }}
-                className="mt-6 inline-flex h-[52px] items-center justify-center gap-2 rounded-[18px] bg-primary px-6 text-[15px] font-semibold text-white transition-transform duration-200 hover:scale-[1.01] hover:bg-primary/90"
-              >
-                Попробовать самому
-                <ArrowRight className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="relative hidden min-h-[470px] lg:block">
-              <div className="absolute inset-0 rounded-[34px] bg-[radial-gradient(circle_at_48%_40%,rgba(123,47,191,0.35),transparent_32%),radial-gradient(circle_at_25%_62%,rgba(34,197,94,0.18),transparent_26%),radial-gradient(circle_at_78%_68%,rgba(249,115,22,0.22),transparent_24%)]" />
-              <div className="absolute inset-0 rounded-[34px] border border-white/6 bg-white/[0.01]" />
-
-              {HERO_POSTERS.map((poster) => (
-                <HeroMomentCard key={poster.movie} {...poster} />
-              ))}
-
-              <div className="absolute bottom-6 left-6 right-6 ml-auto max-w-[420px] rounded-[28px] border border-white/8 bg-black/50 p-5 backdrop-blur-xl">
-                <div className="mb-4 flex items-center justify-between">
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-white/42">
-                    {statusLabel}
-                  </div>
-                  <div className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-[12px] font-medium text-white/76">
-                    {phase === "results" ? `${previewScenes[0]?.confidence ?? 0}% match` : "AI"}
-                  </div>
-                </div>
-
-                <div className="rounded-[22px] border border-white/8 bg-white/[0.04] px-4 py-3">
-                  <div className="flex items-center gap-3">
-                    <Search className="h-4 w-4 flex-shrink-0 text-white/48" />
-                    <div className="min-w-0 flex-1 text-[15px] font-medium text-white">
-                      {query ? (
-                        <span className="line-clamp-2">{query}</span>
-                      ) : (
-                        <span className="text-white/32">Опишите сцену своими словами</span>
-                      )}
-                      {phase === "typing" && (
-                        <span className="ml-1 inline-block h-[18px] w-[2px] animate-pulse bg-primary align-middle" />
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-4 space-y-2.5">
-                  {previewScenes.map((scene, index) => (
-                    <div
-                      key={`${scene.movie}-${scene.timestamp}-preview`}
-                      className={`flex items-center gap-3 rounded-[18px] border px-4 py-3 transition-all duration-300 ${
-                        phase === "results" && index === 0
-                          ? "border-emerald-500/22 bg-emerald-500/10"
-                          : "border-white/8 bg-white/[0.03]"
-                      }`}
-                    >
-                      <div
-                        className={`flex h-9 min-w-[56px] items-center justify-center rounded-[12px] text-[13px] font-semibold ${
-                          scene.confidence >= 90
-                            ? "bg-emerald-500 text-white"
-                            : scene.confidence >= 70
-                              ? "bg-primary text-white"
-                              : "bg-amber-500 text-black"
-                        }`}
-                      >
-                        {scene.confidence}%
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[14px] font-medium text-white">
-                          {scene.movie}
-                        </div>
-                        <div className="text-[12px] text-white/45">{scene.timestamp}</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <div ref={composerRef} className="relative px-6 md:px-14">
-        <div className="mx-auto max-w-[1200px]">
-          <div className="overflow-hidden rounded-[30px] border border-white/8 bg-[#111111]/80 shadow-[0_24px_80px_rgba(0,0,0,0.34)] backdrop-blur-2xl">
-            <div className="border-b border-white/8 px-5 py-4 md:px-7">
-              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                <div>
-                  <div className="text-[12px] font-semibold uppercase tracking-[0.18em] text-white/42">
-                    AI Поиск
-                  </div>
-                  <div className="mt-1 text-[20px] font-semibold text-white">
-                    Введите запрос или выберите пример
-                  </div>
-                </div>
-
-                {phase === "typing" && (
-                  <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-4 py-2 text-[13px] font-medium text-white/78">
-                    <Sparkles className="h-3.5 w-3.5 text-primary" />
-                    Печатаем пример
-                  </div>
-                )}
-
-                {phase === "searching" && (
-                  <div className="inline-flex items-center gap-2 rounded-full border border-primary/20 bg-primary/10 px-4 py-2 text-[13px] font-medium text-white">
-                    <div className="h-4 w-4 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-                    Ищем совпадения
-                  </div>
-                )}
-
-                {phase === "results" && (
-                  <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-4 py-2 text-[13px] font-medium text-emerald-300">
-                    <Film className="h-4 w-4" />
-                    {currentScenes.length} сцен найдено
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="p-5 md:p-7">
-              <form onSubmit={handleSubmit}>
-                <div
-                  className={`rounded-[28px] border p-3 transition-all duration-300 md:p-4 ${
-                    phase === "searching" || phase === "typing"
-                      ? "border-primary/30 bg-primary/10 shadow-[0_0_0_1px_rgba(123,47,191,0.24)]"
-                      : phase === "results"
-                        ? "border-white/12 bg-white/[0.04]"
-                        : "border-white/10 bg-white/[0.035]"
-                  }`}
-                >
-                  <div className="flex flex-col gap-4 md:flex-row md:items-center">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-[18px] border border-white/10 bg-black/40">
-                      <Search className="h-5 w-5 text-white/80" />
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <label htmlFor="okko-ai-search" className="sr-only">
-                        Запрос для AI Поиска
-                      </label>
-                      <input
-                        id="okko-ai-search"
-                        ref={inputRef}
-                        value={query}
-                        onFocus={() => clearTimers()}
-                        onChange={(event) => {
-                          clearTimers();
-                          setQuery(event.target.value);
-                          setPhase(event.target.value.trim() ? "ready" : "idle");
-                          setShowResults(false);
-                        }}
-                        placeholder="Например: парень кричит, что он король мира, стоя на корабле"
-                        className="w-full bg-transparent text-[18px] font-medium text-white outline-none placeholder:text-white/30 md:text-[20px]"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="inline-flex h-[54px] items-center justify-center gap-2 rounded-[18px] bg-primary px-5 text-[15px] font-semibold text-white transition-transform duration-200 hover:scale-[1.01] hover:bg-primary/90"
-                    >
-                      Найти
-                      <ArrowRight className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              </form>
-
-              <div className="mt-4 flex flex-wrap gap-2">
-                {SEARCH_EXAMPLES.map((example, index) => (
-                  <button
-                    key={example.title}
-                    onClick={() => handleExampleClick(index)}
-                    className={`rounded-full border px-4 py-2 text-left text-[13px] font-medium transition-all duration-200 ${
-                      activeExample === index && (phase === "typing" || query === example.query)
-                        ? "border-primary/40 bg-primary/14 text-white"
-                        : "border-white/8 bg-white/[0.03] text-white/66 hover:border-white/14 hover:bg-white/[0.05] hover:text-white"
-                    }`}
-                  >
-                    {example.title}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="relative mx-auto mt-6 max-w-[1200px] px-6 md:px-14">
-        <div
-          className={`transition-all duration-500 ${
-            showResults ? "opacity-100" : "opacity-0 pointer-events-none"
-          }`}
-        >
-          <div className="mb-5 flex items-center gap-2">
-            <Clapperboard className="h-4 w-4 text-white/52" />
-            <h2 className="text-[16px] font-semibold text-white">Найденные сцены</h2>
-          </div>
-
-          <div className="grid grid-cols-1 gap-[14px] overflow-visible pb-16 md:grid-cols-2 lg:grid-cols-3">
-            {currentScenes.map((scene, i) => (
-              <SceneCard
-                key={`${queryIndex}-${scene.movie}-${scene.timestamp}`}
-                scene={scene}
-                index={i}
-                showResults={showResults}
-              />
-            ))}
-          </div>
-        </div>
-      </div>
+            {phase === "searching" ? (
+              <>
+                <SearchSkeletonRow title="Сцены" />
+                <SearchSkeletonRow title="Похожее" />
+                <SearchSkeletonRow title="Ещё результаты" />
+              </>
+            ) : (
+              <>
+                <SearchRow title="Сцены" items={matchedCards} />
+                <SearchRow title="Похожее" items={relatedCards} showResults={showResults} />
+                <SearchRow title="Ещё результаты" items={extraCards} showResults={showResults} />
+              </>
+            )}
+          </section>
+        ) : (
+          <section className={`${pageSectionClassName} pt-8`}>
+            <ExampleRail
+              examples={SEARCH_EXAMPLES}
+              activeExampleIndex={activeExampleIndex}
+              onExampleSelect={(i: number) => {
+                autoplayRef.current = false;
+                runDemo(i);
+              }}
+            />
+            <SearchRow title="Часто ищут" items={POPULAR_SEARCHES} />
+            <SearchRow title="Популярное в Okko" items={POPULAR_OKKO} />
+          </section>
+        )}
+      </main>
     </div>
   );
 };

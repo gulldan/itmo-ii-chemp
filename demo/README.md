@@ -1,23 +1,18 @@
-# OKKO AI Demo on VoidZero Tooling
+# OKKO AI Search — демо
 
-## Project info
+Интерактивная демонстрация поиска по сценам для онлайн-кинотеатра Okko.
 
-This demo uses a production-focused toolchain based on VoidZero projects:
+## Что это
 
-- VoidZero: https://voidzero.dev
-- Dev server and bundling: Vite via `rolldown-vite` (`"vite": "npm:rolldown-vite"`)
-- Test runner: Vitest
-- Linting: Oxlint (Oxc)
-- TypeScript mode: strict (production defaults)
+Представьте: вы помните момент из фильма, но не помните название. Вы заходите в поиск Okko и пишете своими словами — например, «парень раскинул руки на корабле и кричит что он король мира». Система находит нужную сцену из «Титаника» и показывает её с превью.
 
-## Local development
+Это демо показывает, как такой поиск выглядит для пользователя:
 
-Requirements:
+- Вводите описание сцены обычным языком
+- Получаете карточки фильмов с процентом совпадения
+- При наведении на карточку видите видеопревью момента
 
-- Node.js 20+
-- Bun 1.3+
-
-Run locally:
+## Как запустить
 
 ```sh
 cd demo
@@ -25,42 +20,25 @@ bun install
 bun run dev
 ```
 
-## Available scripts
+Откроется на `http://localhost:8080`.
 
-- `bun run dev` - start local dev server
-- `bun run build` - build production bundle
-- `bun run preview` - preview production build locally
-- `bun run format` - format project with Oxc formatter
-- `bun run format:check` - verify formatting
-- `bun run lint` - run Oxlint (warnings treated as errors)
-- `bun run lint:fix` - apply Oxlint autofixes
-- `bun run typecheck` - strict TypeScript check
-- `bun run test` - run tests once
-- `bun run test:watch` - run tests in watch mode
-- `bun run check` - full production gate (format, lint, typecheck, test, build)
+## Что внутри
 
-## Tech stack
+- **Главная страница** — воспроизводит интерфейс okko.tv: герой-баннер, рейлы с контентом, карточки фильмов и сериалов
+- **AI-поиск** — при клике на поиск запускается автодемо: система поочерёдно показывает 7 разных запросов с анимацией печати и результатами
+- **Карточки** — при наведении увеличиваются и воспроизводят видеоклип сцены
+- **Три ряда результатов** — «Сцены» (точные совпадения), «Похожее» (каталог Okko), «Ещё результаты» (другие сцены)
 
-- React 18
-- TypeScript 5
-- Vite (`rolldown-vite` 7.x)
-- Vitest 3
-- Oxc-based React plugin (`@vitejs/plugin-react`)
-- Tailwind CSS + shadcn/ui
-- Production lint config: `.oxlintrc.json`
-- Production formatter config: `.oxfmtrc.json`
+## Скрипты
 
-## Deployment
+| Команда         | Что делает                                              |
+| --------------- | ------------------------------------------------------- |
+| `bun run dev`   | Запустить локально                                      |
+| `bun run build` | Собрать для продакшена                                  |
+| `bun run check` | Полная проверка (формат + линт + типы + тесты + сборка) |
+| `bun run lint`  | Проверить код линтером                                  |
+| `bun run test`  | Запустить тесты                                         |
 
-Build static assets and deploy the `dist/` directory to any static host:
+## Стек
 
-```sh
-bun run build
-```
-
-Examples: Vercel, Netlify, Cloudflare Pages, GitHub Pages, or any Nginx-based host.
-
-## Custom domain
-
-Custom domain setup is managed by your hosting provider.  
-Point your domain to the deployed app and configure HTTPS in provider settings.
+React 18, TypeScript, Vite 8, Tailwind CSS, Oxlint, Oxfmt

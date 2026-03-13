@@ -1,116 +1,90 @@
 import * as React from "react";
+import { Gift, Search, UserCircle2 } from "lucide-react";
 import okkoLogo from "@/assets/okko-logo.svg";
+import type { OkkoSection } from "@/components/OkkoMain";
 
 interface OkkoHeaderProps {
-  activeTab: string;
-  onTabChange: (tab: string) => void;
+  activeSection: OkkoSection;
+  searchActive: boolean;
+  onSearchToggle: () => void;
+  onSectionChange: (section: OkkoSection) => void;
 }
 
-const navItems = ["Главная", "Каналы", "Спорт", "Каталог", "Магазин", "Детям", "AI Поиск"];
+const navItems: Array<{ key: OkkoSection; label: string }> = [
+  { key: "home", label: "Главная" },
+  { key: "channels", label: "Каналы" },
+  { key: "sport", label: "Спорт" },
+  { key: "catalog", label: "Каталог" },
+  { key: "store", label: "Магазин" },
+  { key: "media", label: "Медиа" },
+  { key: "kids", label: "Детям" },
+];
 
-const OkkoHeader = ({ activeTab, onTabChange }: OkkoHeaderProps) => {
+const OkkoHeader = ({
+  activeSection,
+  searchActive,
+  onSearchToggle,
+  onSectionChange,
+}: OkkoHeaderProps) => {
   return (
-    <header className="fixed inset-x-0 top-0 z-50 bg-card">
-      <div className="flex h-[60px] items-center px-10">
-        <button onClick={() => onTabChange("Главная")} className="mr-10 shrink-0" aria-label="OKKO">
-          <img
-            src={okkoLogo}
-            alt="Okko"
-            className="h-[28px] w-auto brightness-0 invert"
-            draggable={false}
-          />
+    <header className="fixed inset-x-0 top-0 z-50 border-b border-white/5 bg-black/92 backdrop-blur-xl">
+      <div className="mx-auto flex h-[92px] max-w-[1400px] items-center gap-5 px-6 md:px-8">
+        <button onClick={() => onSectionChange("home")} className="shrink-0" aria-label="OKKO">
+          <img src={okkoLogo} alt="Okko" className="h-[34px] w-auto brightness-0 invert" />
         </button>
 
-        <nav className="flex flex-1 items-center gap-1">
-          {navItems.map((item) => (
-            <button
-              key={item}
-              onClick={() => onTabChange(item)}
-              className="relative flex h-[60px] items-center justify-center px-[12px]"
-            >
-              <span
-                className={`text-[16px] leading-none transition-colors ${
-                  activeTab === item
-                    ? "font-semibold text-foreground"
-                    : "font-medium text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {item}
-              </span>
+        <nav className="hidden flex-1 items-center gap-2 lg:flex">
+          {navItems.map((item) => {
+            const active = !searchActive && activeSection === item.key;
 
-              {activeTab === item && (
+            return (
+              <button
+                key={item.key}
+                onClick={() => onSectionChange(item.key)}
+                className="relative flex h-[92px] items-center px-3.5"
+              >
                 <span
-                  className="absolute bottom-[5px] left-1/2 h-[2px] -translate-x-1/2 rounded-full bg-gradient-to-r from-transparent via-primary to-transparent shadow-[0_0_12px_hsl(var(--primary)/0.7)]"
-                  style={{ width: `${item.length * 8 + 10}px` }}
-                />
-              )}
-            </button>
-          ))}
+                  className={`text-[15px] font-semibold transition-colors ${
+                    active ? "text-white" : "text-white/62 hover:text-white/88"
+                  }`}
+                >
+                  {item.label}
+                </span>
+                {active && (
+                  <span className="absolute bottom-[20px] left-1/2 h-[2px] w-[70%] -translate-x-1/2 rounded-full bg-[linear-gradient(90deg,rgba(125,101,238,0),rgba(125,101,238,1),rgba(125,101,238,0))]" />
+                )}
+              </button>
+            );
+          })}
         </nav>
 
-        <div className="flex items-center gap-7">
+        <div className="ml-auto flex items-center gap-2 md:gap-3">
           <button
-            className="text-muted-foreground transition-colors hover:text-foreground"
+            onClick={onSearchToggle}
             aria-label="Поиск"
+            className={`flex h-11 w-11 items-center justify-center rounded-full border transition-colors ${
+              searchActive
+                ? "border-[#7d65ee]/50 bg-[#7d65ee]/18 text-white"
+                : "border-white/10 bg-white/[0.03] text-white/72 hover:border-white/18 hover:text-white"
+            }`}
           >
-            <svg
-              width="26"
-              height="26"
-              viewBox="0 0 20 20"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              className="h-6 w-6"
-            >
-              <circle cx="9" cy="9" r="6.5" />
-              <path d="M13.8 13.8 18 18" strokeLinecap="round" />
-            </svg>
+            <Search className="h-5 w-5" />
+          </button>
+
+          <button className="hidden h-11 items-center rounded-full bg-[#7d65ee] px-5 text-[15px] font-semibold text-white transition-colors hover:bg-[#8b76f0] md:inline-flex">
+            Месяц за 1₽
           </button>
 
           <button
-            className="flex items-center gap-2.5 text-[14px] font-semibold text-foreground transition-colors hover:text-foreground/85"
-            aria-label="Ввести промокод"
+            aria-label="Подарки"
+            className="hidden h-11 w-11 items-center justify-center rounded-full border border-white/10 bg-white/[0.03] text-white/72 transition-colors hover:border-white/18 hover:text-white md:inline-flex"
           >
-            <svg
-              width="18"
-              height="18"
-              viewBox="0 0 20 20"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="h-[18px] w-[18px]"
-            >
-              <rect x="2.5" y="7.5" width="15" height="10" rx="1.5" />
-              <path d="M10 7.5v10" />
-              <path d="M2.5 12.5h15" />
-              <path d="M10 7.5H7.8a1.9 1.9 0 1 1 0-3.8c1.4 0 2.1 1.1 2.2 3.8Z" />
-              <path d="M10 7.5h2.2a1.9 1.9 0 1 0 0-3.8c-1.4 0-2.1 1.1-2.2 3.8Z" />
-            </svg>
-            <span>Ввести промокод</span>
+            <Gift className="h-5 w-5" />
           </button>
 
-          <button
-            className="flex items-center gap-2 text-[14px] font-semibold text-muted-foreground transition-colors hover:text-foreground"
-            aria-label="Войти"
-          >
-            <svg
-              width="18"
-              height="18"
-              viewBox="0 0 20 20"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="h-[18px] w-[18px]"
-            >
-              <circle cx="10" cy="10" r="8" />
-              <circle cx="10" cy="7.2" r="2.1" />
-              <path d="M6.2 14.3c.9-1.5 2.2-2.2 3.8-2.2s2.9.7 3.8 2.2" />
-            </svg>
-            <span>Войти</span>
+          <button className="inline-flex h-11 items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] px-4 text-[15px] font-semibold text-white/78 transition-colors hover:border-white/18 hover:text-white">
+            <UserCircle2 className="h-5 w-5" />
+            <span className="hidden sm:inline">Войти</span>
           </button>
         </div>
       </div>

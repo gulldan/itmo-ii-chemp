@@ -1,47 +1,64 @@
-# Video RAG
+# Video RAG для Okko
 
-Прототип Video RAG для онлайн-кинотеатра — семантический поиск сцен в видео по текстовому запросу на любом языке.
+Поиск сцен в фильмах по текстовому описанию. Пользователь пишет своими словами, что помнит — система находит нужный момент.
 
 [Master Hackathon ML 2026 — кейс OKKO](https://event.cu.ru/master-hackathon-ml2026)
 
 ## Проблема
 
-Пользователи стримингов ищут не по названиям, а по содержанию: забытые сцены, сюжетные линии, мотивы персонажей. Традиционный поиск по метаданным с этим не справляется.
+Зрители часто помнят момент из фильма, но не помнят название. «Парень раскинул руки на корабле», «старик с домом на воздушных шарах» — обычный поиск по названиям и актёрам тут не поможет.
 
 ## Решение
 
-Video RAG: видео разбивается на сцены, каждая сцена индексируется по трём каналам (текст диалогов, визуал кадров, ключевые слова), поиск через hybrid retrieval с RRF fusion.
+Video RAG: каждый фильм автоматически разбивается на сцены. Из каждой сцены извлекаются диалоги (речь в текст), визуальное содержание кадров и ключевые слова. Всё это индексируется, и при поиске система сопоставляет запрос пользователя сразу по всем каналам, возвращая самые релевантные моменты с таймкодами.
 
-## Быстрый старт
+## Демо
+
+Интерактивная демонстрация с интерфейсом Okko: [demo/](demo/)
+
+```bash
+cd demo && bun install && bun run dev
+```
+
+## Быстрый старт (бэкенд)
 
 ```bash
 uv sync
-uv run python -m v1.web --video path/to/video.mp4
+uv run python -m v4.web --video path/to/video.mp4
 # http://localhost:7860
 ```
 
 ## Версии
 
-- **v1** — scene-level hybrid retrieval (e5 + SigLIP2 + BM25 → Qdrant → RRF). [Документация](docs/v1.md)
-- **v2** — multimodal reranking + RAG answers (Qwen3-VL-Embedding + Reranker + LLM). [Документация](docs/v2.md)
-- **v3** — multivector MaxSim (все кадры сцены, ColBERT-style late interaction). [Документация](docs/v3.md)
-- **v4** — v3 retrieval + lazy models + local vLLM-backed RAG. [Документация](docs/v4.md)
+Система развивалась итеративно — каждая версия улучшает качество поиска:
+
+| Версия | Что делает | Документация |
+|---|---|---|
+| **v1** | Базовый поиск: текст + картинки + ключевые слова → находит сцену | [docs/v1.md](docs/v1.md) |
+| **v2** | + перепроверка результатов мультимодальной моделью + генерация ответа | [docs/v2.md](docs/v2.md) |
+| **v3** | + сравнение по всем кадрам сцены, а не только по одному | [docs/v3.md](docs/v3.md) |
+| **v4** | + быстрый LLM-сервер для генерации, ленивая загрузка моделей | [docs/v4.md](docs/v4.md) |
+
+## Как это работает (простыми словами)
+
+1. **Разрезаем фильм на сцены** — автоматически находим моменты смены кадра
+2. **Слушаем диалоги** — распознаём речь и субтитры
+3. **Смотрим на кадры** — нейросеть «понимает» что изображено визуально
+4. **Индексируем всё** — складываем в базу данных для быстрого поиска
+5. **Ищем** — сопоставляем запрос пользователя с проиндексированными сценами
+6. **Показываем результат** — карточка фильма + таймкод + видеопревью
 
 ## Стек
 
-uv, ruff, ty | PySceneDetect, GigaAM v3, Silero VAD, e5-large-instruct, SigLIP2, Qwen3-VL-Embedding, Qwen3-VL-Reranker, Qdrant (multivector MaxSim), Gradio
+**ML:** PySceneDetect, GigaAM v3, Silero VAD, e5-large-instruct, SigLIP2, Qwen3-VL-Embedding, Qwen3-VL-Reranker, Qdrant, vLLM
 
-## Документация
+**Демо:** React 18, TypeScript, Vite 8, Tailwind CSS, Bun
 
-- [V1 — архитектура, пайплайн, запуск](docs/v1.md)
-- [V2 — multimodal reranking, RAG, evaluation](docs/v2.md)
-- [V3 — multivector MaxSim, all keyframes](docs/v3.md)
-- [V4 — local vLLM RAG, lazy loading, Kaggle-friendly retrieval](docs/v4.md)
+**Инструменты:** uv, ruff, ty, Oxlint, Oxfmt
 
 ## Roadmap
 
-- **Done:** scene cutting, GigaAM v3 + Silero VAD v6, OCR, 3-channel hybrid (BM25 + e5 + SigLIP), RRF
-- **Done:** Qwen3-VL-Reranker-2B top-20, Qwen3-VL-Embedding-2B, RAG answers (Qwen3.5-4B), MomentSeeker eval
-- **Done:** multivector MaxSim (ColBERT-style, все кадры сцены)
-- **Done:** v4 lazy serving + vLLM RAG backend
-- **Prod:** hot/cold tier, scalar quantization 4x, user-defined dims, A/B
+- **Done:** нарезка сцен, распознавание речи, гибридный поиск по 3 каналам
+- **Done:** мультимодальный реранкинг, генерация ответов, multivector MaxSim
+- **Done:** быстрый vLLM бэкенд, ленивая загрузка моделей
+- **Prod:** hot/cold хранение, сжатие индексов, A/B-тестирование
