@@ -1,0 +1,262 @@
+"""Main orchestrator for the modular V5 baseline."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+import numpy as np
+from qdrant_client import QdrantClient
+
+from v5.config import Config
+from v5.contracts import FragmentRecord, SceneRecord, SearchHit, load_corpus
+from v5.fragment_builder import FragmentBuilder
+from v5.index_store import build_index
+from v5.persistence import load_index, save_index
+from v5.search_runtime import SearchArtifacts, SearchService
+from v5.sparse import SparseBM25, char_trigram_tokenizer, word_tokenizer
+from v5.text_encoder import TextEncoder
+from v5.transcript_source import TranscriptProvider
+
+
+class Pipeline:
+    """Coordinate preprocessing, indexing, persistence, and query-time services."""
+
+    def __init__(self, cfg: Config | None = None) -> None:
+        self.cfg = cfg or Config()
+        self.scenes: list[SceneRecord] = []
+        self.fragments: list[FragmentRecord] = []
+        self.fragment_text_vectors: np.ndarray = np.array([], dtype=np.float32)
+        self.word_bm25: SparseBM25 | None = None
+        self.char_bm25: SparseBM25 | None = None
+        self.qdrant: QdrantClient | None = None
+        self.text_encoder: TextEncoder | None = None
+        self._fragment_index_by_id: dict[str, int] = {}
+
+        self.transcript_provider = TranscriptProvider(self.cfg)
+        self.fragment_builder = FragmentBuilder(self.cfg)
+        self.search_service: SearchService | None = None
+
+    @classmethod
+    def from_index(cls, path: str, cfg: Config | None = None) -> Pipeline:
+        """Restore a V5 pipeline from a saved index.
+
+        Args:
+            path: Path to the serialized V5 index.
+            cfg: Optional runtime config override.
+
+        Returns:
+            Restored pipeline ready for query-time search.
+        """
+        pipe = cls(cfg)
+        (
+            pipe.scenes,
+            pipe.fragments,
+            pipe.fragment_text_vectors,
+            pipe.word_bm25,
+            pipe.char_bm25,
+        ) = load_index(path)
+        pipe._rebuild_state()
+        pipe._build_qdrant(force_rebuild=False)
+        pipe._refresh_search_service()
+        return pipe
+
+    def _rebuild_state(self) -> None:
+        """Rebuild fast lookup structures derived from fragment records."""
+        self._fragment_index_by_id = {fragment.fragment_id: index for index, fragment in enumerate(self.fragments)}
+
+    def _qdrant_client(self) -> QdrantClient:
+        """Create the local Qdrant client configured for this pipeline."""
+        if self.cfg.qdrant_in_memory:
+            return QdrantClient(":memory:")
+        os.makedirs(self.cfg.qdrant_path, exist_ok=True)
+        return QdrantClient(path=self.cfg.qdrant_path)
+
+    def _index_fingerprint(self) -> str:
+        """Hash indexed fragment content to detect stale persisted collections."""
+        digest = hashlib.sha256()
+        for fragment in self.fragments:
+            digest.update(fragment.fragment_id.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(fragment.video_file.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(str(fragment.start_ms).encode("ascii"))
+            digest.update(b"\0")
+            digest.update(str(fragment.end_ms).encode("ascii"))
+            digest.update(b"\0")
+            digest.update(fragment.fragment_text.encode("utf-8"))
+            digest.update(b"\n")
+        return digest.hexdigest()
+
+    def _fingerprint_path(self) -> Path | None:
+        """Return the fingerprint file path for disk-backed Qdrant collections."""
+        if self.cfg.qdrant_in_memory:
+            return None
+        return Path(self.cfg.qdrant_path) / f"{self.cfg.collection_name}.sha256"
+
+    def _build_qdrant(self, *, force_rebuild: bool) -> None:
+        """Materialize or reuse the local Qdrant collection.
+
+        Args:
+            force_rebuild: Whether to rebuild even when the on-disk collection
+                fingerprint matches the current fragment set.
+        """
+        if self.word_bm25 is None or self.char_bm25 is None:
+            msg = "Sparse indices are not initialized."
+            raise RuntimeError(msg)
+        if self.fragment_text_vectors.size == 0:
+            msg = "Fragment vectors are not initialized."
+            raise RuntimeError(msg)
+
+        client = self._qdrant_client()
+        fingerprint = self._index_fingerprint()
+        fingerprint_path = self._fingerprint_path()
+        if not force_rebuild and client.collection_exists(self.cfg.collection_name):
+            collection = client.get_collection(self.cfg.collection_name)
+            if (
+                int(collection.points_count or 0) == len(self.fragments)
+                and fingerprint_path is not None
+                and fingerprint_path.exists()
+                and fingerprint_path.read_text(encoding="utf-8").strip() == fingerprint
+            ):
+                self.qdrant = client
+                return
+
+        build_index(
+            client,
+            self.cfg.collection_name,
+            self.fragments,
+            self.fragment_text_vectors,
+            self.word_bm25,
+            self.char_bm25,
+            self.fragment_text_vectors.shape[1],
+        )
+        if fingerprint_path is not None:
+            fingerprint_path.write_text(fingerprint, encoding="utf-8")
+        self.qdrant = client
+
+    def _refresh_search_service(self) -> None:
+        """Recreate the query-time service from the current in-memory artifacts."""
+        if self.qdrant is None or self.word_bm25 is None or self.char_bm25 is None:
+            self.search_service = None
+            return
+        self.search_service = SearchService(
+            self.cfg,
+            SearchArtifacts(
+                qdrant=self.qdrant,
+                word_bm25=self.word_bm25,
+                char_bm25=self.char_bm25,
+                fragments=self.fragments,
+                fragment_text_vectors=self.fragment_text_vectors,
+                fragment_index_by_id=self._fragment_index_by_id,
+            ),
+        )
+
+    def _ensure_text_encoder(self) -> None:
+        """Create the shared text encoder lazily when search or indexing needs it."""
+        if self.text_encoder is None:
+            self.text_encoder = TextEncoder(self.cfg.text_model_name)
+
+    def run(self) -> None:
+        """Index the full corpus described by the config.
+
+        Raises:
+            ValueError: If the corpus source is missing or yields no fragments.
+            RuntimeError: If required indexing components cannot be initialized.
+        """
+        if not self.cfg.manifest_path and not self.cfg.corpus_root:
+            msg = "Set manifest_path or corpus_root for V5."
+            raise ValueError(msg)
+
+        source = self.cfg.manifest_path or self.cfg.corpus_root
+        if source is None:
+            msg = "Corpus source is required."
+            raise ValueError(msg)
+
+        assets = load_corpus(source)
+        if not assets:
+            msg = f"No videos found for source: {source}"
+            raise ValueError(msg)
+
+        all_scenes: list[SceneRecord] = []
+        all_fragments: list[FragmentRecord] = []
+        for asset in assets:
+            transcript_entries = self.transcript_provider.load_entries(asset)
+            built = self.fragment_builder.build(asset, transcript_entries)
+            if built is None:
+                continue
+            all_scenes.append(built.scene)
+            all_fragments.extend(built.fragments)
+
+        if not all_fragments:
+            msg = "No transcript fragments were built. Provide transcripts or enable ASR fallback."
+            raise ValueError(msg)
+
+        self.scenes = all_scenes
+        self.fragments = all_fragments
+        self._rebuild_state()
+
+        self._ensure_text_encoder()
+        if self.text_encoder is None:
+            msg = "Failed to initialize text encoder."
+            raise RuntimeError(msg)
+
+        fragment_texts = [fragment.fragment_text or "[no dialogue]" for fragment in self.fragments]
+        self.fragment_text_vectors = self.text_encoder.encode_documents(fragment_texts)
+
+        self.word_bm25 = SparseBM25(word_tokenizer)
+        self.word_bm25.fit(fragment_texts)
+        self.char_bm25 = SparseBM25(char_trigram_tokenizer)
+        self.char_bm25.fit(fragment_texts)
+
+        self._build_qdrant(force_rebuild=True)
+        self._refresh_search_service()
+
+        self.text_encoder = None
+
+    def save_index(self, path: str) -> None:
+        """Persist the built V5 index to disk.
+
+        Args:
+            path: Destination path for the serialized index.
+
+        Raises:
+            RuntimeError: If the pipeline has not been built yet.
+        """
+        if self.word_bm25 is None or self.char_bm25 is None:
+            msg = "Run the pipeline before saving."
+            raise RuntimeError(msg)
+        save_index(
+            self.scenes,
+            self.fragments,
+            self.fragment_text_vectors,
+            self.word_bm25,
+            self.char_bm25,
+            path,
+        )
+
+    def search(self, query: str, top_k: int | None = None, use_secondary_rerank: bool | None = None) -> list[SearchHit]:
+        """Search the corpus and return top fragments in submission-ready format.
+
+        Args:
+            query: User query text.
+            top_k: Optional override for the number of returned hits.
+            use_secondary_rerank: Optional override for the lightweight reranker.
+
+        Returns:
+            Ranked fragment hits ready for submission or evaluation.
+
+        Raises:
+            RuntimeError: If the index or search-time models are not initialized.
+        """
+        if self.search_service is None:
+            msg = "Index is not initialized."
+            raise RuntimeError(msg)
+
+        self._ensure_text_encoder()
+        if self.text_encoder is None:
+            msg = "Search models are not available."
+            raise RuntimeError(msg)
+
+        return self.search_service.search(query, self.text_encoder, top_k=top_k, use_secondary_rerank=use_secondary_rerank)

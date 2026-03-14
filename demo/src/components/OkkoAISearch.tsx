@@ -1,6 +1,6 @@
 import { startTransition, useEffect, useRef, useState } from "react";
 import * as React from "react";
-import { Gift, Play, Search, UserCircle2, X } from "lucide-react";
+import { Gift, Search, Sparkles, UserCircle2, X } from "lucide-react";
 import okkoLogo from "@/assets/okko-logo.svg";
 import okkoHero from "@/assets/okko-hero-center.jpg";
 import poster1 from "@/assets/poster-1.jpg";
@@ -601,7 +601,7 @@ const SearchHeader = ({
             ref={inputRef}
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
-            placeholder="Название фильма, сериала или имя актёра, режиссёра"
+            placeholder="Опишите сцену, момент или сюжет — AI найдёт нужный фильм"
             className="w-full bg-transparent text-[22px] font-medium text-white outline-none placeholder:text-white/40"
           />
         </div>
@@ -753,15 +753,6 @@ const SearchCard = ({
         ) : null}
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
 
-        {/* Play button */}
-        <div
-          className={`absolute inset-0 flex items-center justify-center transition-opacity duration-200 ${hovered ? "opacity-100" : "opacity-0"}`}
-        >
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white/20 backdrop-blur-sm">
-            <Play className="h-5 w-5 fill-white text-white" />
-          </div>
-        </div>
-
         <div className="absolute left-3 top-3 flex flex-wrap gap-2">
           {item.match != null ? (
             <span
@@ -877,15 +868,22 @@ const SearchResultMeta = ({
 }) => (
   <div className="mb-6 flex flex-wrap items-center gap-3">
     <div
-      className={`rounded-full px-4 py-2 text-[13px] font-semibold ${
+      className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-[13px] font-semibold ${
         searching
           ? "border border-white/10 bg-white/[0.03] text-white/72"
           : "border border-[#7d65ee]/20 bg-[#7d65ee]/10 text-[#7d65ee]"
       }`}
     >
-      {searching ? "Ищем совпадения" : formatResultsCount(matchesCount)}
+      <Sparkles className="h-3.5 w-3.5" />
+      {searching ? (
+        <span>
+          Анализируем сцены<span className="anim-blink">|</span>
+        </span>
+      ) : (
+        formatResultsCount(matchesCount)
+      )}
     </div>
-    {!searching && <div className="text-[14px] text-white/42">Результаты по описанию сцены</div>}
+    {!searching && <div className="text-[14px] text-white/42">AI-поиск по описанию сцены</div>}
   </div>
 );
 
