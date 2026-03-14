@@ -583,26 +583,38 @@ const SearchHeader = ({
   onClose: () => void;
   onQueryChange: (value: string) => void;
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
-  inputRef: React.RefObject<HTMLInputElement | null>;
+  inputRef: React.RefObject<HTMLTextAreaElement | null>;
 }) => (
   <header className="fixed inset-x-0 top-0 z-50 bg-black">
     <form
       onSubmit={onSubmit}
-      className="mx-auto flex h-[92px] max-w-[1400px] items-center gap-5 px-6 md:px-8"
+      className="mx-auto flex min-h-[92px] max-w-[1400px] items-center gap-5 px-6 py-4 md:px-8"
     >
       <button type="button" onClick={onClose} className="shrink-0" aria-label="OKKO">
         <img src={okkoLogo} alt="Okko" className="h-[34px] w-auto brightness-0 invert" />
       </button>
 
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-4 border-b border-white/10 pb-3">
-          <Search className="h-8 w-8 shrink-0 text-white" />
-          <input
+        <div className="flex items-start gap-4 border-b border-white/10 pb-3">
+          <Search className="mt-1 h-8 w-8 shrink-0 text-white" />
+          <textarea
             ref={inputRef}
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }}
+            onInput={(event) => {
+              const el = event.currentTarget;
+              el.style.height = "auto";
+              el.style.height = `${el.scrollHeight}px`;
+            }}
+            rows={1}
             placeholder="Опишите сцену, момент или сюжет — AI найдёт нужный фильм"
-            className="w-full bg-transparent text-[22px] font-medium text-white outline-none placeholder:text-white/40"
+            className="w-full resize-none overflow-hidden bg-transparent text-[16px] font-medium leading-snug text-white outline-none placeholder:text-white/40 sm:text-[18px] md:text-[22px]"
           />
         </div>
       </div>
@@ -720,14 +732,14 @@ const SearchCard = ({
 
   return (
     <article
-      className={`w-[272px] shrink-0 transform-gpu rounded-[10px] border border-white/8 bg-[#111114] transition-[transform,box-shadow,border-color,opacity] duration-200 ease-out [contain:layout_paint] will-change-transform md:w-[296px] lg:w-[320px] ${
+      className={`w-[272px] shrink-0 transform-gpu overflow-hidden rounded-[10px] ring-1 ring-inset ring-white/8 bg-[#111114] transition-[transform,box-shadow,ring-color,opacity] duration-200 ease-out [contain:layout_paint] will-change-transform md:w-[296px] lg:w-[320px] ${
         showResults ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"
-      } ${hovered ? "z-10 -translate-y-2 scale-[1.05] border-white/16 shadow-[0_0_20px_rgba(0,0,0,0.7)]" : ""}`}
+      } ${hovered ? "z-10 -translate-y-2 scale-[1.05] ring-white/16 shadow-[0_0_20px_rgba(0,0,0,0.7)]" : ""}`}
       style={{ transitionDelay: `${index * 50}ms` }}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
     >
-      <div className="relative aspect-[16/9] overflow-hidden rounded-[10px]">
+      <div className="relative aspect-[16/9] overflow-hidden">
         <img
           src={item.image}
           alt={item.title}
@@ -820,7 +832,7 @@ const SearchSkeletonRow = ({ title }: { title: string }) => (
       {[0, 1, 2, 3].map((item) => (
         <div
           key={`${title}-${item}`}
-          className="w-[272px] shrink-0 overflow-hidden rounded-[10px] border border-white/8 bg-[#111114] md:w-[296px] lg:w-[320px]"
+          className="w-[272px] shrink-0 overflow-hidden rounded-[10px] ring-1 ring-inset ring-white/8 bg-[#111114] md:w-[296px] lg:w-[320px]"
         >
           <div className="aspect-[16/9] animate-pulse bg-white/[0.04]" />
         </div>
@@ -866,7 +878,7 @@ const SearchResultMeta = ({
   searching: boolean;
   matchesCount: number;
 }) => (
-  <div className="mb-6 flex flex-wrap items-center gap-3">
+  <div className="mb-0 flex flex-wrap items-center gap-3">
     <div
       className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-[13px] font-semibold ${
         searching
@@ -894,11 +906,19 @@ const OkkoAISearch = ({ onClose }: OkkoAISearchProps) => {
   const [showResults, setShowResults] = useState(false);
   const [activeExampleIndex, setActiveExampleIndex] = useState<number | null>(0);
   const timerRefs = useRef<number[]>([]);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     return () => timerRefs.current.forEach(clearTimeout);
   }, []);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (el) {
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight}px`;
+    }
+  }, [query]);
 
   const clearTimers = React.useCallback(() => {
     timerRefs.current.forEach(clearTimeout);
