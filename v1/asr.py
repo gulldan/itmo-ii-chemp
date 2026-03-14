@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import importlib.util
 import os
 import subprocess
 from typing import Sequence
@@ -118,6 +120,23 @@ def _extract_audio(video_path: str) -> str:
     return wav
 
 
+def _prepare_onnxruntime_shared_lib() -> None:
+    """Preload libonnxruntime for sherpa-onnx when the loader cannot resolve it."""
+    spec = importlib.util.find_spec("onnxruntime")
+    if spec is None or not spec.submodule_search_locations:
+        return
+
+    package_dir = spec.submodule_search_locations[0]
+    candidates = [
+        os.path.join(package_dir, "capi", "libonnxruntime.so"),
+        os.path.join(package_dir, "capi", "libonnxruntime.so.1.23.2"),
+    ]
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            ctypes.CDLL(candidate, mode=ctypes.RTLD_GLOBAL)
+            return
+
+
 def run_gigaam_asr(
     video_path: str,
     model_dir: str = "./gigaam_v3",
@@ -131,6 +150,7 @@ def run_gigaam_asr(
     Returns:
         List of ``{start_ms, end_ms, text}``.
     """
+    _prepare_onnxruntime_shared_lib()
     import sherpa_onnx
     from silero_vad import get_speech_timestamps, load_silero_vad, read_audio
 

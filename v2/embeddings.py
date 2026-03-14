@@ -113,6 +113,21 @@ class MultimodalEncoder:
         conv = _make_conversation(text=text, image_path=image_path)
         return self._encode_batch([conv])[0]
 
+    def encode_image(self, image_path: str) -> np.ndarray:
+        """Encode an image-only input into a single embedding.
+
+        Args:
+            image_path: Path to keyframe JPEG.
+
+        Returns:
+            Normalized vector ``(dim,)``.
+        """
+        conv = _make_conversation(
+            image_path=image_path,
+            instruction="Represent the visual appearance for scene similarity matching.",
+        )
+        return self._encode_batch([conv])[0]
+
     def encode_query(self, query: str) -> np.ndarray:
         """Encode a text-only query.
 

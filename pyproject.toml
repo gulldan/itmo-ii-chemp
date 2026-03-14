@@ -157,7 +157,7 @@ omit = ["tests/*", "*/__pycache__/*"]
 # ty type checker config (https://docs.astral.sh/ty/)
 # All other rules remain at ERROR level (default)
 environment = { root = ["."] }
-src = { include = ["dualdocking", "v1", "v2", "v3", "v4"], exclude = ["tests/", "cli/", "alembic/", "v1/video_rag_v1.ipynb"] }
+src = { include = ["dualdocking", "v1", "v2", "v3", "v4", "v4_1"], exclude = ["tests/", "cli/", "alembic/", "v1/video_rag_v1.ipynb"] }
 
 [tool.ty.rules]
 # === External library issues (missing type stubs) ===

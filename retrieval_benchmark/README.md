@@ -157,7 +157,7 @@ retrieval_benchmark/
 
 ## Что показывает ноутбук
 
-Ноутбук конкретной версии, например `retrieval_benchmark/v4/eval.ipynb`, должен:
+Ноутбук конкретной версии, например `retrieval_benchmark/v4/eval.ipynb` или `retrieval_benchmark/v4_1/eval.ipynb`, должен:
 
 - загрузить benchmark из `scene_benchmark.json`
 - построить или загрузить индекс оцениваемой версии
@@ -199,6 +199,8 @@ uv sync
 Текущий baseline в [v4/eval.ipynb](/home/rustam228336/okko/itmo-ii-chemp/retrieval_benchmark/v4/eval.ipynb) по умолчанию запускается с `cfg.reranker_enabled = False`.
 
 Это сделано специально, чтобы первый benchmark был проще и не требовал дополнительной загрузки reranker-модели. Если понадобится отдельный прогон с reranker, его можно включить вручную в конфигурационной ячейке ноутбука.
+
+Аналогично benchmark для `v4_1` должен считаться из отдельного ноутбука [v4_1/eval.ipynb](/home/rustam228336/okko/itmo-ii-chemp/retrieval_benchmark/v4_1/eval.ipynb) по той же схеме метрик, чтобы результаты были напрямую сопоставимы с `v4`.
 
 ## Артефакты
 
