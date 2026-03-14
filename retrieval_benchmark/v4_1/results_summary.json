@@ -1,0 +1,34 @@
+{
+  "version": "v4_1",
+  "task": "episode_and_scene_retrieval",
+  "variants": {
+    "with_appearance_encoder": {
+      "appearance_encoder_enabled": true,
+      "metrics": {
+        "episode_hit@1": 0.5,
+        "episode_hit@3": 0.8333333333333334,
+        "episode_hit@5": 0.9166666666666666,
+        "scene_recall@1": 0.08333333333333333,
+        "scene_recall@3": 0.25,
+        "scene_recall@5": 0.3333333333333333,
+        "scene_mrr": 0.20032051282051283,
+        "scene_map": 0.20032051282051283
+      },
+      "results_path": "retrieval_benchmark/v4_1/results_with_appearance_encoder.json"
+    },
+    "without_appearance_encoder": {
+      "appearance_encoder_enabled": false,
+      "metrics": {
+        "episode_hit@1": 0.5,
+        "episode_hit@3": 0.75,
+        "episode_hit@5": 1,
+        "scene_recall@1": 0.08333333333333333,
+        "scene_recall@3": 0.08333333333333333,
+        "scene_recall@5": 0.25,
+        "scene_mrr": 0.13159722222222223,
+        "scene_map": 0.09431652046783626
+      },
+      "results_path": "retrieval_benchmark/v4_1/results_without_appearance_encoder.json"
+    }
+  }
+}

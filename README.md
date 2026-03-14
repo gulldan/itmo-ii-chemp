@@ -26,6 +26,7 @@ uv run python -m v1.web --video path/to/video.mp4
 - **v2** — multimodal reranking + RAG answers (Qwen3-VL-Embedding + Reranker + LLM). [Документация](docs/v2.md)
 - **v3** — multivector MaxSim (все кадры сцены, ColBERT-style late interaction). [Документация](docs/v3.md)
 - **v4** — v3 retrieval + lazy models + local vLLM-backed RAG. [Документация](docs/v4.md)
+- **v4_1** — scene-first staged retrieval (`scene -> supporting shots`) + shot grouping в scene groups. [Документация](docs/v4_1.md)
 
 ## Стек
 
@@ -37,6 +38,7 @@ uv, ruff, ty | PySceneDetect, GigaAM v3, Silero VAD, e5-large-instruct, SigLIP2,
 - [V2 — multimodal reranking, RAG, evaluation](docs/v2.md)
 - [V3 — multivector MaxSim, all keyframes](docs/v3.md)
 - [V4 — local vLLM RAG, lazy loading, Kaggle-friendly retrieval](docs/v4.md)
+- [V4.1 — scene grouping + staged retrieval](docs/v4_1.md)
 
 ## Roadmap
 
@@ -44,4 +46,5 @@ uv, ruff, ty | PySceneDetect, GigaAM v3, Silero VAD, e5-large-instruct, SigLIP2,
 - **Done:** Qwen3-VL-Reranker-2B top-20, Qwen3-VL-Embedding-2B, RAG answers (Qwen3.5-4B), MomentSeeker eval
 - **Done:** multivector MaxSim (ColBERT-style, все кадры сцены)
 - **Done:** v4 lazy serving + vLLM RAG backend
+- **Done:** v4_1 scene grouping + staged retrieval (`scene -> supporting shots`)
 - **Prod:** hot/cold tier, scalar quantization 4x, user-defined dims, A/B
