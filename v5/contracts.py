@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import csv
 import json
+import pickle
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Iterable, Literal, cast
 
 from v5.subtitle_io import parse_srt, parse_vtt
 
@@ -16,6 +17,10 @@ type AsrLanguage = Literal["ru", "en", "unknown"]
 type AsrBackend = Literal["gigaam_v3", "parakeet_tdt_0_6b_v2"]
 type TranscriptStrategy = Literal["prefer_asr", "manifest", "asr_only"]
 type AsrSelectionStrategy = Literal["by_language_hint", "default_backend"]
+type RetrievalBackend = Literal["dense_flat", "qdrant_hybrid"]
+type FragmentGenerationStrategy = Literal["fixed_windows", "multi_scale_windows", "legacy_spans"]
+type DenseSearchStrategy = Literal["fragment_only", "scene_then_fragment"]
+type TextDevice = Literal["auto", "cuda", "cpu"]
 
 
 @dataclass
@@ -41,6 +46,7 @@ class VideoAsset:
         video_file: Public file name used in submissions.
         video_path: Absolute path to the local video file, if available.
         transcript_path: Absolute path to a prepared transcript file, if available.
+        transcript_entries: Preloaded transcript entries for the asset, if available.
         language_hint: Optional language hint used for ASR backend routing.
         asr_backend_hint: Optional explicit ASR backend override.
     """
@@ -48,6 +54,7 @@ class VideoAsset:
     video_file: str
     video_path: str | None = None
     transcript_path: str | None = None
+    transcript_entries: list[SubtitleEntry] | None = None
     language_hint: AsrLanguage | None = None
     asr_backend_hint: AsrBackend | None = None
 
@@ -130,10 +137,12 @@ class QueryEntry:
     Attributes:
         entry_id: Stable query identifier from the dataset.
         query: User-facing natural language query.
+        id_column: Original identifier column name used by the source dataset.
     """
 
     entry_id: str
     query: str
+    id_column: str = "entry_id"
 
 
 @dataclass
@@ -183,6 +192,7 @@ class SearchHit:
         end_fmt: Human-readable end timestamp.
         query_variant: Query variant that produced the best hit.
         base_rank_score: Optional score derived from the initial fused ranking.
+        scene_score: Optional dense similarity score from the parent scene.
         semantic_score: Optional dense similarity score from secondary reranking.
         lexical_score: Optional lexical similarity score from secondary reranking.
     """
@@ -199,6 +209,7 @@ class SearchHit:
     end_fmt: str = ""
     query_variant: str = ""
     base_rank_score: float = 0.0
+    scene_score: float = 0.0
     semantic_score: float = 0.0
     lexical_score: float = 0.0
 
@@ -219,6 +230,21 @@ def _relative_name(root: Path, path: Path) -> str:
         return path.relative_to(root).as_posix()
     except ValueError:
         return path.name
+
+
+def canonical_video_file(value: str) -> str:
+    """Return the submission-facing video identifier without path or extension."""
+    return Path(value).stem
+
+
+def _media_hash(value: str) -> str:
+    """Extract the stable media hash from ``video_*`` or ``audio_*`` file names."""
+    stem = Path(value).stem
+    if "_" in stem:
+        prefix, suffix = stem.split("_", 1)
+        if prefix in {"video", "audio"} and suffix:
+            return suffix
+    return stem
 
 
 def _read_rows(path: Path) -> list[dict[str, Any]]:
@@ -258,6 +284,14 @@ def _pick_first(row: dict[str, Any], keys: tuple[str, ...]) -> Any:
         if key in row and row[key] is not None and row[key] != "":
             return row[key]
     return None
+
+
+def _detect_column(rows: Iterable[dict[str, Any]], candidates: tuple[str, ...], default: str) -> str:
+    """Return the first populated column name from ``candidates``."""
+    for candidate in candidates:
+        if any(candidate in row and row[candidate] not in {"", None} for row in rows):
+            return candidate
+    return default
 
 
 def _parse_time(value: Any, *, assume_ms: bool) -> int:
@@ -336,6 +370,93 @@ def discover_transcript_path(video_path: Path, corpus_root: Path) -> str | None:
     return None
 
 
+def _segments_to_entries(segments: object) -> list[SubtitleEntry]:
+    """Normalize bundle transcript segments into ``SubtitleEntry`` objects."""
+    if not isinstance(segments, list):
+        return []
+
+    entries: list[SubtitleEntry] = []
+    for segment in segments:
+        if not isinstance(segment, dict):
+            continue
+        segment_row = cast("dict[str, Any]", segment)
+        start = _pick_first(segment_row, ("start_ms", "start", "begin"))
+        end = _pick_first(segment_row, ("end_ms", "end", "finish"))
+        text = _pick_first(segment_row, ("text", "transcript", "utterance", "segment"))
+        if start is None or end is None or text is None:
+            continue
+        entries.append(
+            SubtitleEntry(
+                start_ms=_parse_time(start, assume_ms="start_ms" in segment_row),
+                end_ms=_parse_time(end, assume_ms="end_ms" in segment_row),
+                text=str(text).strip(),
+            )
+        )
+    return entries
+
+
+def _iter_transcript_bundle_items(bundle: object) -> Iterable[tuple[str, object]]:
+    """Yield ``(media_key, segments)`` items from supported transcript bundle shapes."""
+    if isinstance(bundle, dict):
+        for key, segments in bundle.items():
+            yield str(key), segments
+        return
+
+    if isinstance(bundle, list):
+        for row in bundle:
+            if not isinstance(row, dict):
+                continue
+            bundle_row = cast("dict[str, Any]", row)
+            media_key = _pick_first(bundle_row, ("video_file", "video_path", "audio_file", "file", "id"))
+            segments = bundle_row.get("segments")
+            if media_key is None:
+                continue
+            yield str(media_key), segments
+
+
+def _load_kaggle_corpus(root: Path) -> list[VideoAsset]:
+    """Load the Kaggle dataset layout rooted at ``root``.
+
+    The dataset ships transcript segments in a shared ``transcripts.pkl`` bundle,
+    while ``video_files.csv`` contains the actual video extensions. We join both
+    sources via the stable media hash.
+    """
+    video_index: dict[str, VideoAsset] = {}
+    video_files_csv = root / "video_files.csv"
+    if video_files_csv.exists():
+        for row in _read_rows(video_files_csv):
+            video_file = _pick_first(row, ("video_file", "video_path", "path", "file"))
+            if video_file is None:
+                continue
+            video_path = root / str(video_file)
+            video_index[_media_hash(str(video_file))] = VideoAsset(
+                video_file=str(video_file),
+                video_path=str(video_path.resolve()) if video_path.exists() else None,
+            )
+
+    transcript_bundle_path = root / "transcripts.pkl"
+    with transcript_bundle_path.open("rb") as handle:
+        transcript_bundle = pickle.load(handle)  # noqa: S301
+
+    for media_key, segments in _iter_transcript_bundle_items(transcript_bundle):
+        media_hash = _media_hash(media_key)
+        asset = video_index.get(media_hash)
+        if asset is None:
+            fallback_file = str(Path("videos") / Path(media_key).name)
+            fallback_path = root / fallback_file
+            asset = VideoAsset(
+                video_file=fallback_file,
+                video_path=str(fallback_path.resolve()) if fallback_path.exists() else None,
+            )
+            video_index[media_hash] = asset
+        asset.transcript_entries = _segments_to_entries(segments)
+
+    return sorted(
+        [asset for asset in video_index.values() if asset.transcript_entries],
+        key=lambda asset: asset.video_file,
+    )
+
+
 def load_corpus(path_or_dir: str) -> list[VideoAsset]:
     """Load corpus videos from a manifest file or a directory scan.
 
@@ -348,6 +469,9 @@ def load_corpus(path_or_dir: str) -> list[VideoAsset]:
     source = Path(path_or_dir).resolve()
 
     if source.is_dir():
+        if (source / "transcripts.pkl").exists():
+            return _load_kaggle_corpus(source)
+
         assets: list[VideoAsset] = []
         for video_path in sorted(path for path in source.rglob("*") if path.suffix.lower() in VIDEO_EXTENSIONS):
             assets.append(
@@ -451,13 +575,14 @@ def load_queries(path: str) -> list[QueryEntry]:
     """
     rows = _read_rows(Path(path).resolve())
     queries: list[QueryEntry] = []
+    id_column = _detect_column(rows, ("entry_id", "query_id", "question_id", "id"), "entry_id")
 
     for index, row in enumerate(rows, start=1):
-        query = _pick_first(row, ("query", "text", "question"))
+        query = _pick_first(row, ("query", "text", "question", "question_ru", "question_en"))
         if query is None:
             continue
-        entry_id = str(_pick_first(row, ("entry_id", "id")) or index)
-        queries.append(QueryEntry(entry_id=entry_id, query=str(query).strip()))
+        entry_id = str(_pick_first(row, ("entry_id", "query_id", "question_id", "id")) or index)
+        queries.append(QueryEntry(entry_id=entry_id, query=str(query).strip(), id_column=id_column))
 
     return queries
 
@@ -475,8 +600,8 @@ def load_ground_truth(path: str) -> list[QueryJudgement]:
     grouped: dict[str, QueryJudgement] = {}
 
     for index, row in enumerate(rows, start=1):
-        entry_id = str(_pick_first(row, ("entry_id", "id")) or index)
-        query = str(_pick_first(row, ("query", "text", "question")) or "").strip()
+        entry_id = str(_pick_first(row, ("entry_id", "query_id", "question_id", "id")) or index)
+        query = str(_pick_first(row, ("query", "text", "question", "question_ru", "question_en")) or "").strip()
 
         if entry_id not in grouped:
             grouped[entry_id] = QueryJudgement(entry_id=entry_id, query=query, relevant_fragments=[])

@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from loguru import logger
+from tqdm.auto import tqdm
 
 from v5.config import Config
 from v5.contracts import load_ground_truth, load_queries
@@ -15,6 +16,7 @@ from v5.metrics import evaluate_predictions
 from v5.runtime import Pipeline
 from v5.submission import build_submission_rows, write_submission_csv
 from v5.utils import fmt_time
+from v5.validation import format_report, run_validation, save_errors_csv, save_report_json
 
 
 def _build_or_load_pipeline(args: argparse.Namespace) -> Pipeline:
@@ -24,13 +26,40 @@ def _build_or_load_pipeline(args: argparse.Namespace) -> Pipeline:
     cfg.corpus_root = args.corpus_root
     cfg.enable_asr_fallback = getattr(args, "enable_asr_fallback", False)
     cfg.transcript_strategy = getattr(args, "transcript_strategy", cfg.transcript_strategy)
+    cfg.fragment_generation_strategy = getattr(
+        args,
+        "fragment_generation_strategy",
+        cfg.fragment_generation_strategy,
+    )
+    cfg.fragment_window_sec = getattr(args, "fragment_window_sec", cfg.fragment_window_sec)
+    cfg.fragment_stride_sec = getattr(args, "fragment_stride_sec", cfg.fragment_stride_sec)
+    cfg.fragment_multi_windows_sec = tuple(getattr(args, "fragment_windows", cfg.fragment_multi_windows_sec))
     cfg.asr_selection_strategy = getattr(args, "asr_selection_strategy", cfg.asr_selection_strategy)
     cfg.default_asr_backend = getattr(args, "default_asr_backend", cfg.default_asr_backend)
+    cfg.retrieval_backend = getattr(args, "retrieval_backend", cfg.retrieval_backend)
+    cfg.dense_search_strategy = getattr(args, "dense_search_strategy", cfg.dense_search_strategy)
     cfg.transcript_cache_dir = getattr(args, "transcript_cache_dir", cfg.transcript_cache_dir)
     cfg.qdrant_in_memory = getattr(args, "in_memory", False)
+    cfg.qdrant_upsert_batch_size = getattr(args, "qdrant_upsert_batch_size", cfg.qdrant_upsert_batch_size)
     cfg.candidate_limit = getattr(args, "candidate_limit", cfg.candidate_limit)
     cfg.query_variant_limit = getattr(args, "query_variant_limit", cfg.query_variant_limit)
+    cfg.fragment_lexical_hybrid_enabled = not getattr(args, "no_fragment_lexical_hybrid", False)
+    cfg.scene_lexical_hybrid_enabled = not getattr(args, "no_scene_lexical_hybrid", False)
+    cfg.scene_candidate_limit = getattr(args, "scene_candidate_limit", cfg.scene_candidate_limit)
+    cfg.scene_fragment_limit = getattr(args, "scene_fragment_limit", cfg.scene_fragment_limit)
+    cfg.candidate_hits_per_video = getattr(args, "candidate_hits_per_video", cfg.candidate_hits_per_video)
+    cfg.max_hits_per_video = getattr(args, "max_hits_per_video", cfg.max_hits_per_video)
+    cfg.dedupe_iou_threshold = getattr(args, "dedupe_iou_threshold", cfg.dedupe_iou_threshold)
+    cfg.dedupe_containment_threshold = getattr(
+        args,
+        "dedupe_containment_threshold",
+        cfg.dedupe_containment_threshold,
+    )
+    cfg.dedupe_midpoint_sec = getattr(args, "dedupe_midpoint_sec", cfg.dedupe_midpoint_sec)
     cfg.secondary_rerank_enabled = not getattr(args, "no_secondary_rerank", False)
+    cfg.text_model_local_files_only = not getattr(args, "allow-model-download", False)
+    cfg.text_device = getattr(args, "text_device", cfg.text_device)
+    cfg.show_progress = not getattr(args, "no_progress", False)
     cfg.gigaam_model_dir = getattr(args, "gigaam_model_dir", cfg.gigaam_model_dir)
     cfg.parakeet_model_dir = getattr(args, "parakeet_model_dir", cfg.parakeet_model_dir)
     if getattr(args, "text_model_name", None):
@@ -73,6 +102,7 @@ def _cmd_submit(args: argparse.Namespace) -> None:
     """Handle the ``submit`` subcommand."""
     pipe = _build_or_load_pipeline(args)
     queries = load_queries(args.queries)
+    pipe.warm_text_encoder()
     logger.info("submit: {} queries, top_k={}", len(queries), args.top_k)
     t0 = time.perf_counter()
     rows = build_submission_rows(
@@ -80,8 +110,10 @@ def _cmd_submit(args: argparse.Namespace) -> None:
         lambda query, top_k: pipe.search(query, top_k=top_k, use_secondary_rerank=not args.no_secondary_rerank),
         top_k=args.top_k,
         time_unit=args.time_unit,
+        id_column=args.id_column,
+        show_progress=pipe.cfg.show_progress,
     )
-    write_submission_csv(rows, args.output)
+    write_submission_csv(rows, args.output, id_column=args.id_column)
     logger.info("submit done: {:.2f}s, {} rows -> {}", time.perf_counter() - t0, len(rows), args.output)
     print(f"Wrote {len(rows)} rows -> {args.output}")
 
@@ -90,16 +122,59 @@ def _cmd_eval(args: argparse.Namespace) -> None:
     """Handle the ``eval`` subcommand."""
     pipe = _build_or_load_pipeline(args)
     ground_truth = load_ground_truth(args.ground_truth)
+    pipe.warm_text_encoder()
     logger.info("eval: {} ground-truth entries, top_k={}", len(ground_truth), args.top_k)
     t0 = time.perf_counter()
     predictions = {
         judgement.entry_id: pipe.search(judgement.query, top_k=args.top_k, use_secondary_rerank=not args.no_secondary_rerank)
-        for judgement in ground_truth
+        for judgement in tqdm(
+            ground_truth,
+            desc="eval queries",
+            unit="query",
+            disable=not pipe.cfg.show_progress,
+        )
     }
     logger.info("eval retrieval done: {:.2f}s", time.perf_counter() - t0)
     metrics = evaluate_predictions(ground_truth, predictions)
     logger.info("eval metrics: {}", json.dumps(metrics, ensure_ascii=False))
     print(json.dumps(metrics, indent=2, ensure_ascii=False))
+
+
+def _cmd_validate(args: argparse.Namespace) -> None:
+    """Handle the ``validate`` subcommand."""
+    pipe = _build_or_load_pipeline(args)
+    pipe.warm_text_encoder()
+
+    use_rerank = not args.no_secondary_rerank
+
+    def search_fn(query: str, top_k: int) -> list:
+        return pipe.search(query, top_k=top_k, use_secondary_rerank=use_rerank)
+
+    known_lb = args.leaderboard_score
+    t0 = time.perf_counter()
+    report = run_validation(
+        search_fn,
+        args.ground_truth,
+        n_folds=args.n_folds,
+        val_ratio=args.val_ratio,
+        top_k=args.top_k,
+        seed=args.seed,
+        known_leaderboard_score=known_lb,
+        show_progress=pipe.cfg.show_progress,
+        query_modes=tuple(args.validation_query_modes),
+        indexed_fragments=pipe.fragments,
+    )
+    logger.info("validate done: {:.2f}s", time.perf_counter() - t0)
+
+    print(format_report(report))
+
+    if args.output_json:
+        save_report_json(report, args.output_json)
+        print(f"\nJSON report -> {args.output_json}")
+
+    if args.output_errors:
+        save_errors_csv(report.errors, args.output_errors)
+        print(f"Error CSV   -> {args.output_errors}")
 
 
 def main() -> None:
@@ -114,16 +189,59 @@ def main() -> None:
         allow_output: bool = False,
     ) -> None:
         """Attach the shared baseline flags to one CLI subcommand."""
+        defaults = Config()
         subparser.add_argument("--manifest", type=str, default=None, help="CSV/JSON/JSONL corpus manifest")
         subparser.add_argument("--corpus-root", type=str, default=None, help="Directory with videos and transcripts")
         subparser.add_argument("--index", type=str, default=None, help="Load/save V5 pickle index")
         subparser.add_argument("--qdrant-path", type=str, default=None, help="Directory for local Qdrant collection")
         subparser.add_argument("--in-memory", action="store_true", help="Keep Qdrant purely in memory")
         subparser.add_argument(
+            "--qdrant-upsert-batch-size",
+            type=int,
+            default=1024,
+            help="Fragments per Qdrant upsert batch during indexing",
+        )
+        subparser.add_argument(
             "--transcript-strategy",
             choices=("prefer_asr", "manifest", "asr_only"),
             default="prefer_asr",
             help="Which transcripts to use during preprocessing",
+        )
+        subparser.add_argument(
+            "--fragment-generation-strategy",
+            choices=("fixed_windows", "multi_scale_windows", "legacy_spans"),
+            default=defaults.fragment_generation_strategy,
+            help="How transcript entries are converted into retrieval fragments",
+        )
+        subparser.add_argument(
+            "--fragment-window-sec",
+            type=float,
+            default=defaults.fragment_window_sec,
+            help="Base fragment window size in seconds",
+        )
+        subparser.add_argument(
+            "--fragment-windows",
+            type=lambda value: tuple(float(item.strip()) for item in value.split(",") if item.strip()),
+            default=defaults.fragment_multi_windows_sec,
+            help="Comma-separated multi-scale fragment windows in seconds",
+        )
+        subparser.add_argument(
+            "--fragment-stride-sec",
+            type=float,
+            default=defaults.fragment_stride_sec,
+            help="Fragment window stride in seconds",
+        )
+        subparser.add_argument(
+            "--retrieval-backend",
+            choices=("dense_flat", "qdrant_hybrid"),
+            default=defaults.retrieval_backend,
+            help="Query-time retrieval backend",
+        )
+        subparser.add_argument(
+            "--dense-search-strategy",
+            choices=("fragment_only", "scene_then_fragment"),
+            default=defaults.dense_search_strategy,
+            help="Dense retrieval strategy for the in-memory backend",
         )
         subparser.add_argument(
             "--asr-selection-strategy",
@@ -140,25 +258,108 @@ def main() -> None:
         subparser.add_argument(
             "--transcript-cache-dir",
             type=str,
-            default="./output/v5_transcripts",
+            default=defaults.transcript_cache_dir,
             help="Directory for cached ASR transcripts",
         )
-        subparser.add_argument("--gigaam-model-dir", type=str, default="./gigaam_v3", help="Directory for the GigaAM model")
+        subparser.add_argument(
+            "--gigaam-model-dir",
+            type=str,
+            default=defaults.gigaam_model_dir,
+            help="Directory for the GigaAM model",
+        )
         subparser.add_argument(
             "--parakeet-model-dir",
             type=str,
-            default="./parakeet_tdt_0_6b_v2",
+            default=defaults.parakeet_model_dir,
             help="Directory for the Parakeet TDT 0.6B v2 model",
         )
-        subparser.add_argument("--enable-asr-fallback", action="store_true", help="Run ASR only for assets without transcripts")
+        subparser.add_argument(
+            "--enable-asr-fallback",
+            action="store_true",
+            help="Run ASR only for assets without transcripts",
+        )
         subparser.add_argument("--no-secondary-rerank", action="store_true", help="Disable lightweight final rerank")
-        subparser.add_argument("--candidate-limit", type=int, default=64, help="Candidate pool size for retrieval")
-        subparser.add_argument("--query-variant-limit", type=int, default=2, help="Max normalized query variants")
+        subparser.add_argument(
+            "--no-fragment-lexical-hybrid",
+            action="store_true",
+            help="Disable BM25 fusion for fragment retrieval",
+        )
+        subparser.add_argument(
+            "--no-scene-lexical-hybrid",
+            action="store_true",
+            help="Disable BM25 fusion for scene retrieval",
+        )
+        subparser.add_argument("--no-progress", action="store_true", help="Disable tqdm progress bars")
+        subparser.add_argument(
+            "--allow-model-download",
+            action="store_true",
+            help="Allow downloading the dense encoder if it is missing from the local cache",
+        )
+        subparser.add_argument(
+            "--candidate-limit",
+            type=int,
+            default=defaults.candidate_limit,
+            help="Candidate pool size for retrieval",
+        )
+        subparser.add_argument(
+            "--query-variant-limit",
+            type=int,
+            default=defaults.query_variant_limit,
+            help="Max normalized query variants",
+        )
+        subparser.add_argument(
+            "--scene-candidate-limit",
+            type=int,
+            default=defaults.scene_candidate_limit,
+            help="Scene candidates kept for video-first search",
+        )
+        subparser.add_argument(
+            "--scene-fragment-limit",
+            type=int,
+            default=defaults.scene_fragment_limit,
+            help="Fragment candidates kept per scene",
+        )
+        subparser.add_argument(
+            "--candidate-hits-per-video",
+            type=int,
+            default=defaults.candidate_hits_per_video,
+            help="Max candidates kept per video before the final rerank",
+        )
+        subparser.add_argument(
+            "--max-hits-per-video",
+            type=int,
+            default=defaults.max_hits_per_video,
+            help="Max final results returned from the same video",
+        )
+        subparser.add_argument(
+            "--dedupe-iou-threshold",
+            type=float,
+            default=defaults.dedupe_iou_threshold,
+            help="IoU threshold for overlap suppression inside one video",
+        )
+        subparser.add_argument(
+            "--dedupe-containment-threshold",
+            type=float,
+            default=defaults.dedupe_containment_threshold,
+            help="Containment threshold for nested-window suppression",
+        )
+        subparser.add_argument(
+            "--dedupe-midpoint-sec",
+            type=float,
+            default=defaults.dedupe_midpoint_sec,
+            help="Midpoint distance threshold for near-identical windows",
+        )
         subparser.add_argument(
             "--text-model-name",
             type=str,
             default=None,
             help="Override text embedding model, e.g. intfloat/multilingual-e5-small",
+        )
+        subparser.add_argument(
+            "--text-device",
+            choices=("auto", "cuda", "cpu"),
+            default="auto",
+            help="Dense encoder device. Use cuda to fail fast if GPU is unavailable",
         )
         if allow_query:
             subparser.add_argument("--query", type=str, required=True, help="Search query")
@@ -176,9 +377,20 @@ def main() -> None:
 
     submit_parser = subparsers.add_parser("submit", help="Build hackathon submission.csv")
     add_shared_arguments(submit_parser, allow_output=True)
-    submit_parser.add_argument("--queries", type=str, required=True, help="Query CSV/JSON/JSONL with entry_id and query")
+    submit_parser.add_argument(
+        "--queries",
+        type=str,
+        required=True,
+        help="Query CSV/JSON/JSONL with query text and an ID column such as query_id or entry_id",
+    )
     submit_parser.add_argument("--top-k", type=int, default=5, help="Number of predictions per query")
-    submit_parser.add_argument("--time-unit", choices=("ms", "sec"), default="ms", help="Output time units")
+    submit_parser.add_argument("--time-unit", choices=("ms", "sec"), default="sec", help="Output time units")
+    submit_parser.add_argument(
+        "--id-column",
+        choices=("entry_id", "query_id", "question_id"),
+        default=None,
+        help="Override the leading identifier column in submission.csv",
+    )
     submit_parser.set_defaults(func=_cmd_submit)
 
     eval_parser = subparsers.add_parser("eval", help="Evaluate against official hackathon metrics")
@@ -186,6 +398,32 @@ def main() -> None:
     eval_parser.add_argument("--ground-truth", type=str, required=True, help="Ground-truth CSV/JSON/JSONL")
     eval_parser.add_argument("--top-k", type=int, default=5, help="Max predictions to evaluate")
     eval_parser.set_defaults(func=_cmd_eval)
+
+    validate_parser = subparsers.add_parser(
+        "validate",
+        help="Kaggle-realistic validation: stratified split, per-topic breakdown, cross-validation, calibration",
+    )
+    add_shared_arguments(validate_parser)
+    validate_parser.add_argument("--ground-truth", type=str, required=True, help="Ground-truth CSV/JSON/JSONL with topic column")
+    validate_parser.add_argument("--top-k", type=int, default=5, help="Max predictions to evaluate")
+    validate_parser.add_argument("--n-folds", type=int, default=5, help="Number of cross-validation folds")
+    validate_parser.add_argument("--val-ratio", type=float, default=0.3, help="Fraction of queries for val in single split")
+    validate_parser.add_argument("--seed", type=int, default=42, help="Random seed for split reproducibility")
+    validate_parser.add_argument(
+        "--leaderboard-score",
+        type=float,
+        default=None,
+        help="Known Kaggle leaderboard score for calibration (e.g. 0.26580)",
+    )
+    validate_parser.add_argument("--output-json", type=str, default=None, help="Save full report as JSON")
+    validate_parser.add_argument("--output-errors", type=str, default=None, help="Save per-query error analysis as CSV")
+    validate_parser.add_argument(
+        "--validation-query-modes",
+        type=lambda value: tuple(item.strip() for item in value.split(",") if item.strip()),
+        default=("primary", "ru", "en", "fused_ru_en"),
+        help="Comma-separated query modes for validation diagnostics",
+    )
+    validate_parser.set_defaults(func=_cmd_validate)
 
     args = parser.parse_args()
     args.func(args)

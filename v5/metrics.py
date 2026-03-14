@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 
-from v5.contracts import QueryJudgement, SearchHit
+from v5.contracts import QueryJudgement, SearchHit, canonical_video_file
 
 
 def interval_iou(start_a: int, end_a: int, start_b: int, end_b: int) -> float:
@@ -22,23 +22,20 @@ def success_rate_at_k(
     k: int,
     iou_threshold: float = 0.5,
 ) -> float:
-    """SuccessRate@K as described in the hackathon brief."""
+    """SuccessRate@K: correct video and IoU >= threshold within top-k."""
     top_predictions = predictions[:k]
     if not top_predictions:
         return 0.0
 
-    relevant_videos = {fragment.video_file for fragment in judgement.relevant_fragments}
     for prediction in top_predictions:
-        video_file = prediction.video_file
-        if video_file in relevant_videos:
-            return 1.0
         start_ms = prediction.start_ms
         end_ms = prediction.end_ms
-        if any(
-            interval_iou(start_ms, end_ms, fragment.start_ms, fragment.end_ms) >= iou_threshold
-            for fragment in judgement.relevant_fragments
-        ):
-            return 1.0
+        prediction_video = canonical_video_file(prediction.video_file)
+        for fragment in judgement.relevant_fragments:
+            if prediction_video != canonical_video_file(fragment.video_file):
+                continue
+            if interval_iou(start_ms, end_ms, fragment.start_ms, fragment.end_ms) >= iou_threshold:
+                return 1.0
     return 0.0
 
 
@@ -48,24 +45,14 @@ def strict_success_rate_at_k(
     k: int,
     iou_threshold: float = 0.5,
 ) -> float:
-    """Diagnostic metric: correct video and IoU must both match."""
-    top_predictions = predictions[:k]
-    for prediction in top_predictions:
-        video_file = prediction.video_file
-        start_ms = prediction.start_ms
-        end_ms = prediction.end_ms
-        for fragment in judgement.relevant_fragments:
-            if video_file != fragment.video_file:
-                continue
-            if interval_iou(start_ms, end_ms, fragment.start_ms, fragment.end_ms) >= iou_threshold:
-                return 1.0
-    return 0.0
+    """Backward-compatible alias for the official SR@K implementation."""
+    return success_rate_at_k(predictions, judgement, k, iou_threshold=iou_threshold)
 
 
 def video_recall_at_k(predictions: Sequence[SearchHit], judgement: QueryJudgement, k: int) -> float:
     """VideoRecall@K as described in the hackathon brief."""
-    relevant_videos = {fragment.video_file for fragment in judgement.relevant_fragments}
-    return 1.0 if any(prediction.video_file in relevant_videos for prediction in predictions[:k]) else 0.0
+    relevant_videos = {canonical_video_file(fragment.video_file) for fragment in judgement.relevant_fragments}
+    return 1.0 if any(canonical_video_file(prediction.video_file) in relevant_videos for prediction in predictions[:k]) else 0.0
 
 
 def evaluate_predictions(

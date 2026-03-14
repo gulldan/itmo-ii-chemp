@@ -23,6 +23,8 @@ dependencies = [
     "webvtt-py>=0.5.1",
     "torchcodec>=0.10.0",
     "loguru>=0.7.3",
+    "tqdm>=4.67.1",
+    "onnxtr>=0.8.1",
 ]
 
 [project.optional-dependencies]

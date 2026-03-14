@@ -14,6 +14,8 @@
 - latency на запрос меньше 1 секунды в тёплом процессе
 - тяжёлая предобработка допустима заранее
 - качество ASR можно улучшать офлайн, сейчас предусмотрены локальные бэкенды `GigaAM v3` (`ru`) и `Parakeet TDT 0.6B v2` (`en`)
+- текущий основной retrieval-контур в `v5` использует `dense_flat` поиск по dense-эмбеддингам и `fixed_windows` по транскриптам
+- `qdrant_hybrid` оставлен как опциональный backend для экспериментов, но не является текущим рекомендованным путём
 - `v5` автономен внутри своей папки и не зависит от кода `v1-v4`
 
 `v1-v4` остаются как история развития и demo-ветка. Для командной разработки под submission ориентироваться нужно на `v5`.
@@ -24,21 +26,88 @@
 uv sync
 
 # Построить индекс
-uv run python -m v5.cli index \
-  --manifest path/to/corpus_manifest.csv \
-  --index output/index_v5.pkl
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run python -m v5.cli index \
+  --corpus-root dataset/video-rag \
+  --transcript-strategy manifest \
+  --fragment-generation-strategy fixed_windows \
+  --retrieval-backend dense_flat \
+  --text-device cuda \
+  --index output/index_v5_dense60.pkl
 
 # Проверить поиск
-uv run python -m v5.cli search \
-  --index output/index_v5.pkl \
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run python -m v5.cli search \
+  --index output/index_v5_dense60.pkl \
+  --transcript-strategy manifest \
+  --fragment-generation-strategy fixed_windows \
+  --retrieval-backend dense_flat \
+  --text-device cuda \
   --query "парень раскинул руки на корабле"
 
 # Построить submission.csv
-uv run python -m v5.cli submit \
-  --index output/index_v5.pkl \
-  --queries path/to/test_queries.csv \
-  --output output/submission.csv
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run python -m v5.cli submit \
+  --index output/index_v5_dense60.pkl \
+  --transcript-strategy manifest \
+  --fragment-generation-strategy fixed_windows \
+  --retrieval-backend dense_flat \
+  --text-device cuda \
+  --queries dataset/video-rag/test/test.csv \
+  --output output/submission_v5_dense60.csv
+
+# Локальная валидация по train/train_qa.csv
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run python -m v5.cli eval \
+  --index output/index_v5_dense60.pkl \
+  --transcript-strategy manifest \
+  --fragment-generation-strategy fixed_windows \
+  --retrieval-backend dense_flat \
+  --text-device cuda \
+  --ground-truth dataset/video-rag/train/train_qa.csv
 ```
+
+Для `dataset/video-rag` `v5` автоматически использует `transcripts.pkl`, а в `submission.csv` пишет `query_id`, `video_file` без пути/расширения и таймкоды в секундах.
+
+`--text-device cuda` теперь работает как fail-fast режим: если `torch` не видит GPU, команда должна упасть с явной ошибкой, а не тихо уйти на CPU.
+
+## Что Уже Сделано
+
+В текущем `v5` зафиксированы следующие изменения относительно раннего baseline-контура:
+
+- добавлена нативная поддержка `dataset/video-rag`: `transcripts.pkl`, `train/train_qa.csv`, `test/test.csv`, `query_id/question_id`
+- `submission.csv` и локальная оценка приведены к kaggle-совместимому контракту
+- retrieval-path переведён с тяжёлого `qdrant_hybrid` на `dense_flat` exact search по dense-эмбеддингам
+- `fragment_builder` переведён с раздувающих `legacy_spans` на `fixed_windows`
+- текущая рабочая конфигурация использует окна `60s` со stride `20s`
+- в CLI добавлен явный `--text-device auto|cuda|cpu`
+
+Почему это было сделано:
+
+- старый контур раздувал индекс до `164334` фрагментов и давал медленный retrieval
+- новый fixed-window контур сократил индекс до `15213` фрагментов
+- exact dense search по этой матрице оказался достаточно быстрым и проще в сопровождении
+
+## Текущий Результат
+
+По состоянию на `2026-03-14` зафиксированы такие сабмиты и результаты:
+
+| Сабмит | Конфиг | Локальная метрика | Leaderboard |
+| --- | --- | --- | --- |
+| `output/submission_v5_kaggle.csv` | ранний baseline | `n/a` | `0.15250` |
+| `output/submission_v5_dense60.csv` | `dense_flat + fixed_windows(60s, stride 20s)` | `FinalScore = 0.19935` по историческому локальному протоколу; `0.15354` при поздней apples-to-apples переоценке | `0.26580` |
+| `output/submission_v5_p012_gpu.csv` | `multi_scale_windows + scene_then_fragment` (`P0/P1/P2`) | `FinalScore = 0.15134` | `0.20525` |
+| `output/submission_v5_b1_dense_only_nms_caps.csv` | `multi_scale_windows + scene_then_fragment + strong NMS/per-video cap`, lexical hybrid выключен | `FinalScore = 0.19142` | `0.25595` |
+
+Локальная абляция на `output/index_v5_p012_gpu.pkl` показала:
+
+- `B0_dense_only_baseline`: `FinalScore = 0.18191`
+- `B1_dense_only_nms_caps`: `FinalScore = 0.19142`
+- прирост от ужесточения diversity: `+0.00951` локально
+
+Что из этого следует:
+
+- лучший реальный leaderboard score пока остаётся у `output/submission_v5_dense60.csv`: `0.26580`
+- ветка `P0/P1/P2` сама по себе оказалась слабой на LB: `0.20525`
+- жёсткий `NMS/per-video cap` сильно спас multiscale-ветку: `0.20525 -> 0.25595`, то есть `+0.05070` на LB
+- даже после этого multiscale-ветка всё ещё отстаёт от `dense60` на `0.00985`
+- локальная валидация остаётся полезной как directional metric, но сравнивать нужно одинаковые протоколы: исторический `dense60` local `0.19935` и поздние apples-to-apples оценки не совпадают один-в-один
 
 ## Архитектура V5
 
@@ -51,9 +120,9 @@ flowchart LR
     A["Manifest / Corpus Root"] --> B["v5.contracts\nload_corpus / load_queries / load_ground_truth"]
     B --> C["v5.asr + v5.transcript_source\nASR plan + TranscriptProvider"]
     C --> D["v5.fragment_builder\nFragmentBuilder"]
-    D --> E["Dense + Sparse Features\nE5 + BM25 + char trigrams"]
-    E --> F["v5.index_store\nQdrant fragment index"]
-    F --> G["v5.search_runtime\nhybrid retrieval + lightweight rerank"]
+    D --> E["Dense Features\nmultilingual E5 embeddings"]
+    E --> F["v5.index_store\nDense flat matrix\noptional Qdrant backend"]
+    F --> G["v5.search_runtime\ndense retrieval + lightweight rerank"]
     G --> H["top-5 fragments"]
     H --> I["v5.submission\nsubmission.csv"]
     H --> J["v5.metrics\nSR@K / VR@K / FinalScore"]
@@ -68,10 +137,10 @@ flowchart LR
 - читаем manifest или сканируем директорию
 - получаем транскрипты
 - при необходимости строим их через `GigaAM v3` (`ru`) или `Parakeet TDT 0.6B v2` (`en`) и кладём в кэш
-- режем транскрипты на candidate fragments
+- режем транскрипты на `fixed_windows` fragments
 - кодируем фрагменты dense-векторами
 - обучаем sparse индексы
-- собираем локальный `Qdrant` индекс
+- сохраняем dense-матрицу и sparse-артефакты
 - сохраняем pickle с артефактами
 
 **2. Online inference**
@@ -81,7 +150,7 @@ flowchart LR
 - нормализуем текст запроса
 - строим 1-2 query variants
 - кодируем запрос в dense embedding
-- достаём кандидатов из `Qdrant` по dense + sparse веткам
+- достаём top-N кандидатов exact dense search по локальной матрице
 - делаем лёгкий secondary rerank
 - удаляем почти одинаковые дубликаты
 - возвращаем `top-5` фрагментов
@@ -156,9 +225,9 @@ flowchart LR
 
 Как режется текст:
 
-- одиночные subtitle segments
-- короткие соседние spans
-- sliding windows по времени
+- transcript-aligned `fixed_windows`
+- текущий рабочий конфиг: `60s` окно, `20s` stride
+- `legacy_spans` сохранён как опция для экспериментов, но не является текущим default
 
 Почему это отдельный слой:
 
@@ -180,7 +249,8 @@ flowchart LR
 - `multilingual-e5` для dense поиска
 - word BM25 для нормальных совпадений слов
 - char trigram BM25 для опечаток, сокращений и грязных формулировок
-- `Qdrant` как локальный retrieval storage
+- `dense_flat` как основной query-time backend
+- `Qdrant` как опциональный экспериментальный backend
 
 ### 5. Query-time search
 
@@ -232,7 +302,7 @@ flowchart LR
 | `v5.transcript_source` | Получение и кэш транскриптов | `VideoAsset` | `list[SubtitleEntry]` |
 | `v5.fragment_builder` | Нормализация и резка на фрагменты | transcript entries | `SceneRecord` + `FragmentRecord` |
 | `v5.sparse` | BM25 и sparse-представления | тексты фрагментов | sparse vocab / weights |
-| `v5.index_store` | Создание и опрос `Qdrant` | vectors + sparse features | candidate hits |
+| `v5.index_store` | Dense flat retrieval и optional `Qdrant` backend | vectors + sparse features | candidate hits |
 | `v5.search_runtime` | Query-time ranking | query + candidates | top-k hits |
 | `v5.persistence` | Сохранение артефактов | built index | pickle |
 | `v5.metrics` | Offline quality evaluation | ground truth + predictions | metric dict |
