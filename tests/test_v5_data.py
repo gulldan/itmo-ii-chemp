@@ -5,6 +5,8 @@
 import pickle
 from pathlib import Path
 
+import polars as pl
+
 from v5.contracts import load_corpus, load_ground_truth, load_queries
 
 
@@ -76,6 +78,67 @@ def test_load_corpus_reads_kaggle_transcript_bundle(tmp_path: Path) -> None:
     assert len(assets[0].transcript_entries) == 2
     assert assets[0].transcript_entries[0].start_ms == 0
     assert assets[0].transcript_entries[1].end_ms == 3000
+
+
+def test_load_corpus_reads_external_parquet_transcript_bundle(tmp_path: Path) -> None:
+    dataset_root = tmp_path / "video-rag"
+    videos_dir = dataset_root / "videos"
+    videos_dir.mkdir(parents=True)
+    (videos_dir / "video_abcd1234.webm").write_text("", encoding="utf-8")
+
+    (dataset_root / "video_files.csv").write_text(
+        "video_path\n"
+        "videos/video_abcd1234.webm\n",
+        encoding="utf-8",
+    )
+
+    parquet_path = tmp_path / "audio_text_segments.parquet"
+    pl.DataFrame(
+        {
+            "video_file": ["video_abcd1234", "video_abcd1234"],
+            "start": [0.0, 1.25],
+            "end": [1.25, 3.0],
+            "text": ["Hello there", "General Kenobi"],
+        }
+    ).write_parquet(parquet_path)
+
+    assets = load_corpus(str(dataset_root), prepared_transcripts_path=str(parquet_path))
+
+    assert len(assets) == 1
+    assert assets[0].video_file == "videos/video_abcd1234.webm"
+    assert assets[0].video_path == str((videos_dir / "video_abcd1234.webm").resolve())
+    assert assets[0].transcript_entries is not None
+    assert len(assets[0].transcript_entries) == 2
+    assert assets[0].transcript_entries[0].start_ms == 0
+    assert assets[0].transcript_entries[1].end_ms == 3000
+
+
+def test_load_corpus_external_bundle_does_not_expand_explicit_video_index(tmp_path: Path) -> None:
+    dataset_root = tmp_path / "video-rag"
+    videos_dir = dataset_root / "videos"
+    videos_dir.mkdir(parents=True)
+    (videos_dir / "video_abcd1234.webm").write_text("", encoding="utf-8")
+
+    (dataset_root / "video_files.csv").write_text(
+        "video_path\n"
+        "videos/video_abcd1234.webm\n",
+        encoding="utf-8",
+    )
+
+    parquet_path = tmp_path / "audio_text_segments.parquet"
+    pl.DataFrame(
+        {
+            "video_file": ["video_abcd1234", "video_extra9999"],
+            "start": [0.0, 0.0],
+            "end": [1.25, 1.0],
+            "text": ["Hello there", "Should be ignored"],
+        }
+    ).write_parquet(parquet_path)
+
+    assets = load_corpus(str(dataset_root), prepared_transcripts_path=str(parquet_path))
+
+    assert len(assets) == 1
+    assert assets[0].video_file == "videos/video_abcd1234.webm"
 
 
 def test_load_queries_supports_query_id_column(tmp_path: Path) -> None:

@@ -84,10 +84,13 @@ def build_submission_rows(
     for query in query_iterator:
         hits = list(search_fn(query.query, requested_k))[:requested_k]
         row: dict[str, object] = {resolved_id_column: query.entry_id}
+        padded_hits = list(hits)
+        if padded_hits:
+            padded_hits.extend([padded_hits[-1]] * (5 - len(padded_hits)))
 
         for index in range(5):
-            if index < len(hits):
-                hit = hits[index]
+            if index < len(padded_hits):
+                hit = padded_hits[index]
                 row[f"video_file_{index + 1}"] = _submission_video_file(hit.video_file)
                 row[f"start_{index + 1}"] = _submission_time(hit.start_ms, time_unit)
                 row[f"end_{index + 1}"] = _submission_time(hit.end_ms, time_unit)

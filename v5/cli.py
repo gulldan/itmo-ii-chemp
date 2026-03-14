@@ -24,6 +24,7 @@ def _build_or_load_pipeline(args: argparse.Namespace) -> Pipeline:
     cfg = Config()
     cfg.manifest_path = args.manifest
     cfg.corpus_root = args.corpus_root
+    cfg.prepared_transcripts_path = getattr(args, "prepared_transcripts", None)
     cfg.enable_asr_fallback = getattr(args, "enable_asr_fallback", False)
     cfg.transcript_strategy = getattr(args, "transcript_strategy", cfg.transcript_strategy)
     cfg.fragment_generation_strategy = getattr(
@@ -43,8 +44,6 @@ def _build_or_load_pipeline(args: argparse.Namespace) -> Pipeline:
     cfg.qdrant_upsert_batch_size = getattr(args, "qdrant_upsert_batch_size", cfg.qdrant_upsert_batch_size)
     cfg.candidate_limit = getattr(args, "candidate_limit", cfg.candidate_limit)
     cfg.query_variant_limit = getattr(args, "query_variant_limit", cfg.query_variant_limit)
-    cfg.fragment_lexical_hybrid_enabled = not getattr(args, "no_fragment_lexical_hybrid", False)
-    cfg.scene_lexical_hybrid_enabled = not getattr(args, "no_scene_lexical_hybrid", False)
     cfg.scene_candidate_limit = getattr(args, "scene_candidate_limit", cfg.scene_candidate_limit)
     cfg.scene_fragment_limit = getattr(args, "scene_fragment_limit", cfg.scene_fragment_limit)
     cfg.candidate_hits_per_video = getattr(args, "candidate_hits_per_video", cfg.candidate_hits_per_video)
@@ -56,12 +55,27 @@ def _build_or_load_pipeline(args: argparse.Namespace) -> Pipeline:
         cfg.dedupe_containment_threshold,
     )
     cfg.dedupe_midpoint_sec = getattr(args, "dedupe_midpoint_sec", cfg.dedupe_midpoint_sec)
-    cfg.secondary_rerank_enabled = not getattr(args, "no_secondary_rerank", False)
     cfg.text_model_local_files_only = not getattr(args, "allow-model-download", False)
+    cfg.text_model_trust_remote_code = getattr(args, "trust_remote_code", False)
+    cfg.text_query_prompt_name = getattr(args, "text_query_prompt_name", cfg.text_query_prompt_name)
+    cfg.text_batch_size = getattr(args, "text_batch_size", cfg.text_batch_size)
+    cfg.text_max_seq_length = getattr(args, "text_max_seq_length", cfg.text_max_seq_length)
     cfg.text_device = getattr(args, "text_device", cfg.text_device)
     cfg.show_progress = not getattr(args, "no_progress", False)
     cfg.gigaam_model_dir = getattr(args, "gigaam_model_dir", cfg.gigaam_model_dir)
     cfg.parakeet_model_dir = getattr(args, "parakeet_model_dir", cfg.parakeet_model_dir)
+    fragment_lexical_hybrid = getattr(args, "fragment_lexical_hybrid", None)
+    if fragment_lexical_hybrid is not None:
+        cfg.fragment_lexical_hybrid_enabled = fragment_lexical_hybrid
+    scene_lexical_hybrid = getattr(args, "scene_lexical_hybrid", None)
+    if scene_lexical_hybrid is not None:
+        cfg.scene_lexical_hybrid_enabled = scene_lexical_hybrid
+    secondary_rerank = getattr(args, "secondary_rerank", None)
+    if secondary_rerank is not None:
+        cfg.secondary_rerank_enabled = secondary_rerank
+    local_refinement = getattr(args, "local_refinement", None)
+    if local_refinement is not None:
+        cfg.local_refinement_enabled = local_refinement
     if getattr(args, "text_model_name", None):
         cfg.text_model_name = args.text_model_name
     if getattr(args, "qdrant_path", None):
@@ -90,7 +104,7 @@ def _cmd_search(args: argparse.Namespace) -> None:
     pipe = _build_or_load_pipeline(args)
     logger.info("searching: query={!r}, top_k={}", args.query, args.top_k)
     t0 = time.perf_counter()
-    hits = pipe.search(args.query, top_k=args.top_k, use_secondary_rerank=not args.no_secondary_rerank)
+    hits = pipe.search(args.query, top_k=args.top_k, use_secondary_rerank=getattr(args, "secondary_rerank", None))
     logger.info("search done: {:.4f}s, {} hits", time.perf_counter() - t0, len(hits))
     for rank, hit in enumerate(hits, start=1):
         print(f"#{rank} {hit.video_file} [{fmt_time(hit.start_ms)}-{fmt_time(hit.end_ms)}] score={hit.score:.4f}")
@@ -107,7 +121,11 @@ def _cmd_submit(args: argparse.Namespace) -> None:
     t0 = time.perf_counter()
     rows = build_submission_rows(
         queries,
-        lambda query, top_k: pipe.search(query, top_k=top_k, use_secondary_rerank=not args.no_secondary_rerank),
+        lambda query, top_k: pipe.search(
+            query,
+            top_k=top_k,
+            use_secondary_rerank=getattr(args, "secondary_rerank", None),
+        ),
         top_k=args.top_k,
         time_unit=args.time_unit,
         id_column=args.id_column,
@@ -126,7 +144,11 @@ def _cmd_eval(args: argparse.Namespace) -> None:
     logger.info("eval: {} ground-truth entries, top_k={}", len(ground_truth), args.top_k)
     t0 = time.perf_counter()
     predictions = {
-        judgement.entry_id: pipe.search(judgement.query, top_k=args.top_k, use_secondary_rerank=not args.no_secondary_rerank)
+        judgement.entry_id: pipe.search(
+            judgement.query,
+            top_k=args.top_k,
+            use_secondary_rerank=getattr(args, "secondary_rerank", None),
+        )
         for judgement in tqdm(
             ground_truth,
             desc="eval queries",
@@ -145,7 +167,7 @@ def _cmd_validate(args: argparse.Namespace) -> None:
     pipe = _build_or_load_pipeline(args)
     pipe.warm_text_encoder()
 
-    use_rerank = not args.no_secondary_rerank
+    use_rerank = getattr(args, "secondary_rerank", None)
 
     def search_fn(query: str, top_k: int) -> list:
         return pipe.search(query, top_k=top_k, use_secondary_rerank=use_rerank)
@@ -177,8 +199,8 @@ def _cmd_validate(args: argparse.Namespace) -> None:
         print(f"Error CSV   -> {args.output_errors}")
 
 
-def main() -> None:
-    """Parse CLI arguments and execute the requested V5 command."""
+def build_parser() -> argparse.ArgumentParser:
+    """Build the top-level V5 CLI parser."""
     parser = argparse.ArgumentParser(description="V5 hackathon retrieval pipeline")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -192,6 +214,12 @@ def main() -> None:
         defaults = Config()
         subparser.add_argument("--manifest", type=str, default=None, help="CSV/JSON/JSONL corpus manifest")
         subparser.add_argument("--corpus-root", type=str, default=None, help="Directory with videos and transcripts")
+        subparser.add_argument(
+            "--prepared-transcripts",
+            type=str,
+            default=None,
+            help="Optional transcript bundle override, e.g. dataset/audio_text_segments.parquet",
+        )
         subparser.add_argument("--index", type=str, default=None, help="Load/save V5 pickle index")
         subparser.add_argument("--qdrant-path", type=str, default=None, help="Directory for local Qdrant collection")
         subparser.add_argument("--in-memory", action="store_true", help="Keep Qdrant purely in memory")
@@ -204,7 +232,7 @@ def main() -> None:
         subparser.add_argument(
             "--transcript-strategy",
             choices=("prefer_asr", "manifest", "asr_only"),
-            default="prefer_asr",
+            default=defaults.transcript_strategy,
             help="Which transcripts to use during preprocessing",
         )
         subparser.add_argument(
@@ -246,13 +274,13 @@ def main() -> None:
         subparser.add_argument(
             "--asr-selection-strategy",
             choices=("by_language_hint", "default_backend"),
-            default="by_language_hint",
+            default=defaults.asr_selection_strategy,
             help="How to choose the ASR backend when ASR is used",
         )
         subparser.add_argument(
             "--default-asr-backend",
             choices=("gigaam_v3", "parakeet_tdt_0_6b_v2"),
-            default="gigaam_v3",
+            default=defaults.default_asr_backend,
             help="Fallback ASR backend when no language hint is available",
         )
         subparser.add_argument(
@@ -278,22 +306,40 @@ def main() -> None:
             action="store_true",
             help="Run ASR only for assets without transcripts",
         )
-        subparser.add_argument("--no-secondary-rerank", action="store_true", help="Disable lightweight final rerank")
         subparser.add_argument(
-            "--no-fragment-lexical-hybrid",
-            action="store_true",
-            help="Disable BM25 fusion for fragment retrieval",
+            "--secondary-rerank",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable the lightweight final rerank",
         )
         subparser.add_argument(
-            "--no-scene-lexical-hybrid",
-            action="store_true",
-            help="Disable BM25 fusion for scene retrieval",
+            "--fragment-lexical-hybrid",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable BM25 fusion for fragment retrieval",
+        )
+        subparser.add_argument(
+            "--scene-lexical-hybrid",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable BM25 fusion for scene retrieval",
+        )
+        subparser.add_argument(
+            "--local-refinement",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable transcript-boundary refinement for top dense hits",
         )
         subparser.add_argument("--no-progress", action="store_true", help="Disable tqdm progress bars")
         subparser.add_argument(
             "--allow-model-download",
             action="store_true",
             help="Allow downloading the dense encoder if it is missing from the local cache",
+        )
+        subparser.add_argument(
+            "--trust-remote-code",
+            action="store_true",
+            help="Allow sentence-transformers to load remote model code when required by the embedding model",
         )
         subparser.add_argument(
             "--candidate-limit",
@@ -354,6 +400,24 @@ def main() -> None:
             type=str,
             default=None,
             help="Override text embedding model, e.g. intfloat/multilingual-e5-small",
+        )
+        subparser.add_argument(
+            "--text-query-prompt-name",
+            type=str,
+            default=None,
+            help="Optional sentence-transformers prompt name for queries, e.g. query for Qwen embeddings",
+        )
+        subparser.add_argument(
+            "--text-batch-size",
+            type=int,
+            default=defaults.text_batch_size,
+            help="Dense encoder corpus batch size; reduce this for larger embedding models like Qwen",
+        )
+        subparser.add_argument(
+            "--text-max-seq-length",
+            type=int,
+            default=defaults.text_max_seq_length,
+            help="Optional truncation limit for dense encoding; useful for long-context models like Qwen",
         )
         subparser.add_argument(
             "--text-device",
@@ -424,6 +488,12 @@ def main() -> None:
         help="Comma-separated query modes for validation diagnostics",
     )
     validate_parser.set_defaults(func=_cmd_validate)
+    return parser
+
+
+def main() -> None:
+    """Parse CLI arguments and execute the requested V5 command."""
+    parser = build_parser()
 
     args = parser.parse_args()
     args.func(args)

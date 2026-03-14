@@ -13,10 +13,13 @@
 - локальный инференс
 - latency на запрос меньше 1 секунды в тёплом процессе
 - тяжёлая предобработка допустима заранее
-- качество ASR можно улучшать офлайн, сейчас предусмотрены локальные бэкенды `GigaAM v3` (`ru`) и `Parakeet TDT 0.6B v2` (`en`)
-- текущий основной retrieval-контур в `v5` использует `dense_flat` поиск по dense-эмбеддингам и `fixed_windows` по транскриптам
+- качество ASR можно улучшать офлайн: локально предусмотрены `GigaAM v3` (`ru`) и `Parakeet TDT 0.6B v2` (`en`), а лучший текущий результат получен на внешнем bundle `dataset/audio_text_segments.parquet` после `Parakeet TDT 0.6B v3`
+- текущий основной retrieval-контур в `v5` использует `dense_flat + fixed_windows(60s, stride 20s) + fragment_only`
+- lexical BM25, secondary rerank и `--local-refinement` оставлены как опциональные абляции, но не входят в текущий main-line default
+- diversity на query-time path удерживается через cluster-level plateau scoring, staged same-video selection и `max_hits_per_video=2`
 - `qdrant_hybrid` оставлен как опциональный backend для экспериментов, но не является текущим рекомендованным путём
 - `v5` автономен внутри своей папки и не зависит от кода `v1-v4`
+- best-known submission profile на `2026-03-14`: `prepared ASR parquet + Qwen3-Embedding-0.6B + fixed_windows(60/20) + dense_flat`
 
 `v1-v4` остаются как история развития и demo-ветка. Для командной разработки под submission ориентироваться нужно на `v5`.
 
@@ -67,6 +70,71 @@ HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run python -m v5.cli eval \
 
 `--text-device cuda` теперь работает как fail-fast режим: если `torch` не видит GPU, команда должна упасть с явной ошибкой, а не тихо уйти на CPU.
 
+### Parakeet v3 transcripts и Qwen embeddings
+
+Если у вас уже есть внешний bundle с ASR-сегментами, например `dataset/audio_text_segments.parquet`, его можно подключить напрямую без переписывания пайплайна:
+
+```bash
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run python -m v5.cli index \
+  --corpus-root dataset/video-rag \
+  --prepared-transcripts dataset/audio_text_segments.parquet \
+  --transcript-strategy manifest \
+  --fragment-generation-strategy fixed_windows \
+  --retrieval-backend dense_flat \
+  --text-device cuda \
+  --index output/index_v5_parakeet_segments.pkl
+```
+
+Поддерживаемый `parquet`-формат для такого bundle:
+
+- `video_file`
+- `start`
+- `end`
+- `text`
+
+Для `dataset/audio_text_segments.parquet` этот формат уже совместим с `v5`: loader сопоставляет `video_file` со строками из `dataset/video-rag/video_files.csv` по стабильному media hash и собирает `SubtitleEntry` напрямую из сегментов.
+
+Если хотите повторить лучший на сегодня прогон с `Qwen/Qwen3-Embedding-0.6B`, путь уже проведён через CLI. Для этой модели нужен `trust_remote_code`, а query prompt автоматически переключается на `prompt_name="query"`. Практически удобнее сначала скачать чекпоинт локально, а потом использовать его как `--text-model-name`:
+
+```bash
+uv run python - <<'PY'
+from huggingface_hub import snapshot_download
+
+snapshot_download(
+    repo_id="Qwen/Qwen3-Embedding-0.6B",
+    local_dir="output/models/Qwen3-Embedding-0.6B",
+    local_dir_use_symlinks=False,
+)
+PY
+
+uv run python -m v5.cli index \
+  --corpus-root dataset/video-rag \
+  --prepared-transcripts dataset/audio_text_segments.parquet \
+  --transcript-strategy manifest \
+  --fragment-generation-strategy fixed_windows \
+  --retrieval-backend dense_flat \
+  --text-model-name output/models/Qwen3-Embedding-0.6B \
+  --trust-remote-code \
+  --text-batch-size 8 \
+  --text-max-seq-length 512 \
+  --text-device cuda \
+  --index output/index_v5_qwen_parakeet.pkl
+```
+
+Именно этот профиль уже реально прогнан локально. На `dataset/audio_text_segments.parquet` + `output/models/Qwen3-Embedding-0.6B` он дал:
+
+- локально на train: `FinalScore = 0.3121035940803383`
+- на leaderboard: `0.36124`
+
+Для построения боевого сабмита:
+
+```bash
+uv run python -m v5.cli submit \
+  --index output/index_v5_qwen_parakeet.pkl \
+  --queries dataset/video-rag/test/test.csv \
+  --output output/submission_v5_qwen_parakeet.csv
+```
+
 ## Что Уже Сделано
 
 В текущем `v5` зафиксированы следующие изменения относительно раннего baseline-контура:
@@ -76,6 +144,8 @@ HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run python -m v5.cli eval \
 - retrieval-path переведён с тяжёлого `qdrant_hybrid` на `dense_flat` exact search по dense-эмбеддингам
 - `fragment_builder` переведён с раздувающих `legacy_spans` на `fixed_windows`
 - текущая рабочая конфигурация использует окна `60s` со stride `20s`
+- default-profile в CLI и `Config` теперь выровнен под dense60 main line: `fragment_only`, fragment lexical hybrid выключен, scene lexical hybrid выключен, secondary rerank выключен
+- жёсткий same-video dedupe заменён на cluster-level plateau scoring и staged per-video cap в default query-time path
 - в CLI добавлен явный `--text-device auto|cuda|cpu`
 
 Почему это было сделано:
@@ -94,6 +164,7 @@ HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run python -m v5.cli eval \
 | `output/submission_v5_dense60.csv` | `dense_flat + fixed_windows(60s, stride 20s)` | `FinalScore = 0.19935` по историческому локальному протоколу; `0.15354` при поздней apples-to-apples переоценке | `0.26580` |
 | `output/submission_v5_p012_gpu.csv` | `multi_scale_windows + scene_then_fragment` (`P0/P1/P2`) | `FinalScore = 0.15134` | `0.20525` |
 | `output/submission_v5_b1_dense_only_nms_caps.csv` | `multi_scale_windows + scene_then_fragment + strong NMS/per-video cap`, lexical hybrid выключен | `FinalScore = 0.19142` | `0.25595` |
+| `output/submission_v5_qwen_parakeet.csv` | `dense_flat + fixed_windows(60s, stride 20s) + prepared ASR parquet (Parakeet v3) + Qwen3-Embedding-0.6B` | `FinalScore = 0.31210` | `0.36124` |
 
 Локальная абляция на `output/index_v5_p012_gpu.pkl` показала:
 
@@ -103,11 +174,17 @@ HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run python -m v5.cli eval \
 
 Что из этого следует:
 
-- лучший реальный leaderboard score пока остаётся у `output/submission_v5_dense60.csv`: `0.26580`
+- лучший реальный leaderboard score теперь у `output/submission_v5_qwen_parakeet.csv`: `0.36124`
+- новый Qwen + Parakeet профиль обгоняет старый `dense60` на `+0.09544` leaderboard-пункта
+- на этом переходе локальная метрика тоже двинулась в правильную сторону: `0.15354` apples-to-apples dense60 -> `0.31210`
 - ветка `P0/P1/P2` сама по себе оказалась слабой на LB: `0.20525`
 - жёсткий `NMS/per-video cap` сильно спас multiscale-ветку: `0.20525 -> 0.25595`, то есть `+0.05070` на LB
 - даже после этого multiscale-ветка всё ещё отстаёт от `dense60` на `0.00985`
 - локальная валидация остаётся полезной как directional metric, но сравнивать нужно одинаковые протоколы: исторический `dense60` local `0.19935` и поздние apples-to-apples оценки не совпадают один-в-один
+- текущий кодовый default теперь соответствует dense60 retrieval без global lexical hybrid, но с clustered diversity postprocess; исторические LB-строки выше не нужно автоматически трактовать как результат именно этого нового default-профиля
+- свежая apples-to-apples локальная проверка на `output/index_v5_dense60.pkl` дала `FinalScore = 0.16711`, что выше предыдущего dense-only режима `0.16032`
+- transcript-boundary local refinement реализован как opt-in query-time шаг, но на быстрой локальной A/B подвыборке пока не показал выигрыша по `FinalScore`, поэтому default не менялся
+- для следующего шага добавлен модуль late fusion [v5/fusion.py](/mnt/data/itmo-ii-chemp/v5/fusion.py) с консервативной схемой `primary + residual secondary`, без смешивания raw scores разных веток
 
 ## Архитектура V5
 
@@ -120,7 +197,7 @@ flowchart LR
     A["Manifest / Corpus Root"] --> B["v5.contracts\nload_corpus / load_queries / load_ground_truth"]
     B --> C["v5.asr + v5.transcript_source\nASR plan + TranscriptProvider"]
     C --> D["v5.fragment_builder\nFragmentBuilder"]
-    D --> E["Dense Features\nmultilingual E5 embeddings"]
+    D --> E["Dense Features\nQwen / E5 embeddings"]
     E --> F["v5.index_store\nDense flat matrix\noptional Qdrant backend"]
     F --> G["v5.search_runtime\ndense retrieval + lightweight rerank"]
     G --> H["top-5 fragments"]
@@ -137,6 +214,7 @@ flowchart LR
 - читаем manifest или сканируем директорию
 - получаем транскрипты
 - при необходимости строим их через `GigaAM v3` (`ru`) или `Parakeet TDT 0.6B v2` (`en`) и кладём в кэш
+- либо подключаем внешний улучшенный bundle, например `dataset/audio_text_segments.parquet` после `Parakeet TDT 0.6B v3`
 - режем транскрипты на `fixed_windows` fragments
 - кодируем фрагменты dense-векторами
 - обучаем sparse индексы
@@ -150,9 +228,9 @@ flowchart LR
 - нормализуем текст запроса
 - строим 1-2 query variants
 - кодируем запрос в dense embedding
-- достаём top-N кандидатов exact dense search по локальной матрице
-- делаем лёгкий secondary rerank
-- удаляем почти одинаковые дубликаты
+- в текущем main-line default достаём кандидатов через fragment-only dense retrieval
+- lexical BM25 и secondary rerank остаются opt-in абляциями, но не входят в лучший зафиксированный submission-профиль
+- удаляем same-video near-duplicates и удерживаем per-video cap
 - возвращаем `top-5` фрагментов
 
 Это разделение принципиально: всё тяжёлое выносится в preprocessing, чтобы query-time оставался быстрым.
@@ -259,9 +337,9 @@ flowchart LR
 Задача:
 
 - собрать query variants
-- вызвать hybrid retrieval
+- вызвать dense + lexical fragment retrieval
 - сделать лёгкий rerank без тяжёлых моделей
-- удалить дубликаты
+- удалить same-video near-duplicates и ограничить количество попаданий из одного видео
 - вернуть итоговые `top-k`
 
 Это отдельный модуль, потому что это самый чувствительный путь для latency.
@@ -383,7 +461,7 @@ cd demo && bun install && bun run dev
 
 ## Стек
 
-**ML:** `GigaAM v3`, `multilingual-e5`, BM25, char trigrams, `Qdrant`
+**ML:** `GigaAM v3`, `Parakeet TDT 0.6B`, `Qwen3-Embedding-0.6B`, `multilingual-e5`, BM25, char trigrams, `Qdrant`
 
 **Демо:** React 19, TypeScript, Vite 8, Tailwind CSS, Bun
 

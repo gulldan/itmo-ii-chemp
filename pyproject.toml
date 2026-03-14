@@ -11,6 +11,7 @@ dependencies = [
     "ipywidgets>=8.1.8",
     "onnxruntime==1.23.2",
     "pillow>=12.1.1",
+    "polars>=1.38.1",
     "pysrt>=1.1.2",
     "qdrant-client>=1.17.0",
     "scenedetect[opencv]>=0.6.7.1",

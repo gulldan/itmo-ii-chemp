@@ -24,6 +24,10 @@ class Config:
         corpus_root: Optional corpus directory used when no manifest is provided.
         output_dir: Base directory for local artifacts.
         text_model_name: Dense encoder model name used for retrieval.
+        text_model_trust_remote_code: Whether the embedding model requires remote code at load time.
+        text_query_prompt_name: Optional prompt name passed to sentence-transformers for query encoding.
+        text_batch_size: Batch size used for corpus-side dense encoding.
+        text_max_seq_length: Optional truncation limit for dense encoder tokenization.
         text_device: Device used by the dense encoder.
         retrieval_backend: Retrieval engine used at query time.
         collection_name: Qdrant collection name for fragment vectors.
@@ -40,6 +44,7 @@ class Config:
         asr_selection_strategy: How the ASR backend is selected when ASR is used.
         default_asr_backend: Default ASR backend when no asset-level hint is available.
         transcript_cache_dir: Directory for cached transcript JSONL files.
+        prepared_transcripts_path: Optional external transcript bundle used instead of dataset-default transcripts.
         enable_asr_fallback: Whether to run ASR when prepared transcripts are absent.
         text_model_local_files_only: Whether to load the dense encoder strictly from local cache.
         show_progress: Whether to display tqdm progress bars for long-running CLI steps.
@@ -69,6 +74,24 @@ class Config:
         secondary_lexical_weight: Weight of the lexical similarity feature.
         candidate_hits_per_video: Max candidates kept per video before final reranking.
         max_hits_per_video: Max final results allowed from the same video.
+        cluster_neighbor_iou_threshold: IoU threshold for merging nearby hits into one cluster.
+        cluster_neighbor_containment_threshold: Containment threshold for cluster formation.
+        cluster_neighbor_midpoint_sec: Midpoint distance threshold for cluster formation.
+        cluster_support_top_k: Number of supporting neighbors used for cluster scoring.
+        cluster_support_weight: Weight of the mean neighbor score in cluster scoring.
+        cluster_size_weight: Relative bonus for stable multi-window plateaus.
+        diversity_temporal_penalty: Penalty for selecting overlapping clusters from the same video.
+        diversity_video_penalty: Soft penalty for repeated selections from the same video.
+        local_refinement_enabled: Whether to refine selected dense anchors against transcript boundaries.
+        local_refinement_top_hits: Number of highest-ranked hits eligible for local refinement.
+        local_refinement_support_limit: Max same-video support hits used during local refinement.
+        local_refinement_radius_sec: Search radius around the selected anchor midpoint.
+        local_refinement_target_durations_sec: Candidate durations explored during local refinement.
+        local_refinement_duration_tolerance_sec: Allowed deviation from target durations.
+        local_refinement_support_weight: Weight of neighborhood support when choosing a refined interval.
+        local_refinement_anchor_weight: Weight of staying aligned with the original anchor.
+        local_refinement_shift_penalty: Penalty for moving too far from the anchor midpoint.
+        local_refinement_lexical_weight: Lightweight lexical tie-breaker inside local refinement.
         dedupe_iou_threshold: IoU threshold used to collapse overlapping hits.
         dedupe_containment_threshold: Containment threshold for nested-window suppression.
         dedupe_midpoint_sec: Midpoint distance threshold for near-identical window suppression.
@@ -79,6 +102,10 @@ class Config:
     output_dir: str = "./output"
 
     text_model_name: str = "intfloat/multilingual-e5-base"
+    text_model_trust_remote_code: bool = False
+    text_query_prompt_name: str | None = None
+    text_batch_size: int = 64
+    text_max_seq_length: int | None = None
     text_device: TextDevice = "auto"
     retrieval_backend: RetrievalBackend = "dense_flat"
     collection_name: str = "fragments_v5"
@@ -97,6 +124,7 @@ class Config:
     asr_selection_strategy: AsrSelectionStrategy = "by_language_hint"
     default_asr_backend: AsrBackend = "gigaam_v3"
     transcript_cache_dir: str = "./output/v5_transcripts"
+    prepared_transcripts_path: str | None = None
     enable_asr_fallback: bool = False
     text_model_local_files_only: bool = True
     show_progress: bool = True
@@ -105,7 +133,7 @@ class Config:
     candidate_limit: int = 64
     query_variant_limit: int = 2
 
-    fragment_generation_strategy: FragmentGenerationStrategy = "multi_scale_windows"
+    fragment_generation_strategy: FragmentGenerationStrategy = "fixed_windows"
     fragment_window_sec: float = 60.0
     fragment_multi_windows_sec: tuple[float, ...] = (20.0, 40.0, 60.0, 90.0, 120.0)
     fragment_stride_sec: float = 20.0
@@ -114,7 +142,7 @@ class Config:
     max_transcript_gap_ms: int = 1_500
     max_fragments_per_video: int = 512
 
-    dense_search_strategy: DenseSearchStrategy = "scene_then_fragment"
+    dense_search_strategy: DenseSearchStrategy = "fragment_only"
     fragment_lexical_hybrid_enabled: bool = False
     scene_lexical_hybrid_enabled: bool = False
     scene_candidate_limit: int = 24
@@ -122,7 +150,7 @@ class Config:
     scene_score_weight: float = 0.35
     fragment_score_weight: float = 0.65
 
-    secondary_rerank_enabled: bool = True
+    secondary_rerank_enabled: bool = False
     secondary_rerank_limit: int = 64
     secondary_base_weight: float = 0.45
     secondary_scene_weight: float = 0.15
@@ -131,6 +159,24 @@ class Config:
 
     candidate_hits_per_video: int = 3
     max_hits_per_video: int = 2
+    cluster_neighbor_iou_threshold: float = 0.5
+    cluster_neighbor_containment_threshold: float = 0.85
+    cluster_neighbor_midpoint_sec: float = 20.0
+    cluster_support_top_k: int = 2
+    cluster_support_weight: float = 0.6
+    cluster_size_weight: float = 0.15
+    diversity_temporal_penalty: float = 0.75
+    diversity_video_penalty: float = 0.35
+    local_refinement_enabled: bool = False
+    local_refinement_top_hits: int = 3
+    local_refinement_support_limit: int = 8
+    local_refinement_radius_sec: float = 35.0
+    local_refinement_target_durations_sec: tuple[float, ...] = (45.0, 60.0, 75.0, 90.0)
+    local_refinement_duration_tolerance_sec: float = 12.0
+    local_refinement_support_weight: float = 1.0
+    local_refinement_anchor_weight: float = 0.4
+    local_refinement_shift_penalty: float = 0.2
+    local_refinement_lexical_weight: float = 0.1
     dedupe_iou_threshold: float = 0.4
     dedupe_containment_threshold: float = 0.8
     dedupe_midpoint_sec: float = 10.0

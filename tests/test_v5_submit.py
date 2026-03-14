@@ -22,7 +22,8 @@ def test_build_submission_rows_always_outputs_five_predictions() -> None:
     assert rows[0]["query_id"] == "42"
     assert rows[0]["video_file_1"] == "movie"
     assert rows[0]["video_file_2"] == "movie2"
-    assert rows[0]["video_file_3"] == ""
+    assert rows[0]["video_file_3"] == "movie2"
+    assert rows[0]["video_file_5"] == "movie2"
     assert rows[0]["start_1"] == 1.0
     assert rows[0]["end_2"] == 7.0
-    assert rows[0]["start_5"] == 0.0
+    assert rows[0]["start_5"] == 5.0

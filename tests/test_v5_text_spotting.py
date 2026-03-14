@@ -3,9 +3,16 @@
 # ruff: noqa: S101
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
+
+pytest.importorskip(
+    "onnxtr.models",
+    reason="OnnxTR OCR runtime is unavailable in the current environment",
+    exc_type=ImportError,
+)
 
 from v5.text_spotting import (
     TextSpotRecord,
@@ -24,7 +31,7 @@ VIDEO_NO_FRAME = VIDEOS_DIR / "video_540ffba9.webm"  # AV1 codec, frames unreada
 
 
 @pytest.fixture(scope="module")
-def ocr_model():
+def ocr_model() -> Any:
     """Load OnnxTR predictor once for the entire test module."""
     from onnxtr.models import ocr_predictor
 
@@ -79,7 +86,7 @@ def test_read_mid_frame_returns_none_for_bad_codec() -> None:
 
 
 @pytest.mark.integration
-def test_ocr_frame_finds_text_on_real_frame(ocr_model) -> None:
+def test_ocr_frame_finds_text_on_real_frame(ocr_model: Any) -> None:
     """The ASL video has visible captions — OCR must find something."""
     scenes = detect_scenes(VIDEO_WITH_TEXT)
     # Scene 0 has 'Meredith ASL Teacher/Interpreter'
@@ -95,7 +102,7 @@ def test_ocr_frame_finds_text_on_real_frame(ocr_model) -> None:
 
 
 @pytest.mark.integration
-def test_ocr_frame_high_confidence_threshold_reduces_output(ocr_model) -> None:
+def test_ocr_frame_high_confidence_threshold_reduces_output(ocr_model: Any) -> None:
     """Raising conf_min should return fewer or equal words."""
     scenes = detect_scenes(VIDEO_WITH_TEXT)
     _, _, sf, ef = scenes[0]
@@ -116,7 +123,7 @@ def _dummy_encode(texts: list[str]) -> np.ndarray:
 
 
 @pytest.mark.integration
-def test_process_videos_produces_records_from_real_video(ocr_model) -> None:
+def test_process_videos_produces_records_from_real_video(ocr_model: Any) -> None:
     """Full pipeline on a real video with known on-screen text."""
     records = process_videos([VIDEO_WITH_TEXT], ocr_model, _dummy_encode)
 
@@ -130,14 +137,14 @@ def test_process_videos_produces_records_from_real_video(ocr_model) -> None:
 
 
 @pytest.mark.integration
-def test_process_videos_skips_missing_files(ocr_model) -> None:
+def test_process_videos_skips_missing_files(ocr_model: Any) -> None:
     missing = Path("/nonexistent/video.mp4")
     records = process_videos([missing], ocr_model, _dummy_encode)
     assert records == []
 
 
 @pytest.mark.integration
-def test_process_videos_handles_multiple_videos(ocr_model) -> None:
+def test_process_videos_handles_multiple_videos(ocr_model: Any) -> None:
     """Processing two real videos returns records from both."""
     records = process_videos(
         [VIDEO_WITH_TEXT, VIDEO_WITH_SCENES],
@@ -151,7 +158,7 @@ def test_process_videos_handles_multiple_videos(ocr_model) -> None:
 
 
 @pytest.mark.integration
-def test_process_videos_timestamps_are_consistent(ocr_model) -> None:
+def test_process_videos_timestamps_are_consistent(ocr_model: Any) -> None:
     """All records must have valid non-overlapping-with-self timestamps."""
     records = process_videos([VIDEO_WITH_TEXT], ocr_model, _dummy_encode)
     assert len(records) > 0

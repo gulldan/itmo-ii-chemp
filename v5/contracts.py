@@ -12,7 +12,7 @@ from typing import Any, Iterable, Literal, cast
 from v5.subtitle_io import parse_srt, parse_vtt
 
 VIDEO_EXTENSIONS = {".avi", ".mkv", ".mov", ".mp4", ".webm"}
-TRANSCRIPT_EXTENSIONS = (".srt", ".vtt", ".csv", ".json", ".jsonl")
+TRANSCRIPT_EXTENSIONS = (".srt", ".vtt", ".csv", ".json", ".jsonl", ".parquet")
 type AsrLanguage = Literal["ru", "en", "unknown"]
 type AsrBackend = Literal["gigaam_v3", "parakeet_tdt_0_6b_v2"]
 type TranscriptStrategy = Literal["prefer_asr", "manifest", "asr_only"]
@@ -262,6 +262,10 @@ def _read_rows(path: Path) -> list[dict[str, Any]]:
     if path.suffix.lower() == ".csv":
         with path.open(newline="", encoding="utf-8") as handle:
             return list(csv.DictReader(handle))
+    if path.suffix.lower() == ".parquet":
+        import polars as pl
+
+        return pl.read_parquet(path).to_dicts()
     if path.suffix.lower() == ".jsonl":
         with path.open(encoding="utf-8") as handle:
             return [json.loads(line) for line in handle if line.strip()]
@@ -414,7 +418,26 @@ def _iter_transcript_bundle_items(bundle: object) -> Iterable[tuple[str, object]
             yield str(media_key), segments
 
 
-def _load_kaggle_corpus(root: Path) -> list[VideoAsset]:
+def _load_prepared_transcript_bundle(bundle_path: Path) -> Iterable[tuple[str, object]]:
+    """Yield transcript bundle items from a pickle or parquet transcript bundle."""
+    if bundle_path.suffix.lower() == ".parquet":
+        rows = _read_rows(bundle_path)
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            media_key = _pick_first(row, ("video_file", "video_path", "audio_file", "file", "id"))
+            if media_key is None:
+                continue
+            grouped.setdefault(str(media_key), []).append(row)
+        for media_key, segments in grouped.items():
+            yield media_key, segments
+        return
+
+    with bundle_path.open("rb") as handle:
+        transcript_bundle = pickle.load(handle)  # noqa: S301
+    yield from _iter_transcript_bundle_items(transcript_bundle)
+
+
+def _load_kaggle_corpus(root: Path, *, prepared_transcripts_path: str | None = None) -> list[VideoAsset]:
     """Load the Kaggle dataset layout rooted at ``root``.
 
     The dataset ships transcript segments in a shared ``transcripts.pkl`` bundle,
@@ -422,8 +445,10 @@ def _load_kaggle_corpus(root: Path) -> list[VideoAsset]:
     sources via the stable media hash.
     """
     video_index: dict[str, VideoAsset] = {}
+    has_explicit_video_index = False
     video_files_csv = root / "video_files.csv"
     if video_files_csv.exists():
+        has_explicit_video_index = True
         for row in _read_rows(video_files_csv):
             video_file = _pick_first(row, ("video_file", "video_path", "path", "file"))
             if video_file is None:
@@ -434,14 +459,13 @@ def _load_kaggle_corpus(root: Path) -> list[VideoAsset]:
                 video_path=str(video_path.resolve()) if video_path.exists() else None,
             )
 
-    transcript_bundle_path = root / "transcripts.pkl"
-    with transcript_bundle_path.open("rb") as handle:
-        transcript_bundle = pickle.load(handle)  # noqa: S301
-
-    for media_key, segments in _iter_transcript_bundle_items(transcript_bundle):
+    transcript_bundle_path = Path(prepared_transcripts_path).resolve() if prepared_transcripts_path else root / "transcripts.pkl"
+    for media_key, segments in _load_prepared_transcript_bundle(transcript_bundle_path):
         media_hash = _media_hash(media_key)
         asset = video_index.get(media_hash)
         if asset is None:
+            if has_explicit_video_index:
+                continue
             fallback_file = str(Path("videos") / Path(media_key).name)
             fallback_path = root / fallback_file
             asset = VideoAsset(
@@ -457,11 +481,12 @@ def _load_kaggle_corpus(root: Path) -> list[VideoAsset]:
     )
 
 
-def load_corpus(path_or_dir: str) -> list[VideoAsset]:
+def load_corpus(path_or_dir: str, *, prepared_transcripts_path: str | None = None) -> list[VideoAsset]:
     """Load corpus videos from a manifest file or a directory scan.
 
     Args:
         path_or_dir: Path to a manifest file or corpus directory.
+        prepared_transcripts_path: Optional transcript bundle overriding the default dataset transcripts.
 
     Returns:
         A list of video assets ready for preprocessing.
@@ -469,8 +494,8 @@ def load_corpus(path_or_dir: str) -> list[VideoAsset]:
     source = Path(path_or_dir).resolve()
 
     if source.is_dir():
-        if (source / "transcripts.pkl").exists():
-            return _load_kaggle_corpus(source)
+        if prepared_transcripts_path or (source / "transcripts.pkl").exists():
+            return _load_kaggle_corpus(source, prepared_transcripts_path=prepared_transcripts_path)
 
         assets: list[VideoAsset] = []
         for video_path in sorted(path for path in source.rglob("*") if path.suffix.lower() in VIDEO_EXTENSIONS):

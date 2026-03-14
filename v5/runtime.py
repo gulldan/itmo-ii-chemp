@@ -208,6 +208,10 @@ class Pipeline:
             self.text_encoder = TextEncoder(
                 self.cfg.text_model_name,
                 local_files_only=self.cfg.text_model_local_files_only,
+                trust_remote_code=self.cfg.text_model_trust_remote_code,
+                query_prompt_name=self.cfg.text_query_prompt_name,
+                encode_batch_size=self.cfg.text_batch_size,
+                max_seq_length=self.cfg.text_max_seq_length,
                 text_device=self.cfg.text_device,
             )
 
@@ -270,7 +274,7 @@ class Pipeline:
             raise ValueError(msg)
 
         t0 = time.perf_counter()
-        assets = load_corpus(source)
+        assets = load_corpus(source, prepared_transcripts_path=self.cfg.prepared_transcripts_path)
         if not assets:
             msg = f"No videos found for source: {source}"
             raise ValueError(msg)
