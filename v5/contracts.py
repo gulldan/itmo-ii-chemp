@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import pickle
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Literal, cast
@@ -13,6 +14,9 @@ from v5.subtitle_io import parse_srt, parse_vtt
 
 VIDEO_EXTENSIONS = {".avi", ".mkv", ".mov", ".mp4", ".webm"}
 TRANSCRIPT_EXTENSIONS = (".srt", ".vtt", ".csv", ".json", ".jsonl", ".parquet")
+FULL_VIDEO_TRANSCRIPT_TARGET_CHARS = 240
+FULL_VIDEO_TRANSCRIPT_MIN_CHARS = 80
+FULL_VIDEO_TRANSCRIPT_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 type AsrLanguage = Literal["ru", "en", "unknown"]
 type AsrBackend = Literal["gigaam_v3", "parakeet_tdt_0_6b_v2"]
 type TranscriptStrategy = Literal["prefer_asr", "manifest", "asr_only"]
@@ -21,6 +25,7 @@ type RetrievalBackend = Literal["dense_flat", "qdrant_hybrid"]
 type FragmentGenerationStrategy = Literal["fixed_windows", "multi_scale_windows", "legacy_spans"]
 type DenseSearchStrategy = Literal["fragment_only", "scene_then_fragment"]
 type TextDevice = Literal["auto", "cuda", "cpu"]
+type TextEncoderBackend = Literal["sentence_transformers", "vllm"]
 
 
 @dataclass
@@ -195,6 +200,7 @@ class SearchHit:
         scene_score: Optional dense similarity score from the parent scene.
         semantic_score: Optional dense similarity score from secondary reranking.
         lexical_score: Optional lexical similarity score from secondary reranking.
+        cross_encoder_score: Optional score from an external pairwise reranker.
     """
 
     video_file: str
@@ -212,6 +218,7 @@ class SearchHit:
     scene_score: float = 0.0
     semantic_score: float = 0.0
     lexical_score: float = 0.0
+    cross_encoder_score: float = 0.0
 
 
 def _resolve_path(base_dir: Path, value: object | None) -> str | None:
@@ -378,6 +385,10 @@ def _segments_to_entries(segments: object) -> list[SubtitleEntry]:
     """Normalize bundle transcript segments into ``SubtitleEntry`` objects."""
     if not isinstance(segments, list):
         return []
+    if len(segments) == 1 and isinstance(segments[0], dict):
+        maybe_full_video = cast("dict[str, Any]", segments[0])
+        if _is_full_video_transcript_row(maybe_full_video):
+            return _expand_full_video_transcript_row(maybe_full_video)
 
     entries: list[SubtitleEntry] = []
     for segment in segments:
@@ -396,6 +407,124 @@ def _segments_to_entries(segments: object) -> list[SubtitleEntry]:
                 text=str(text).strip(),
             )
         )
+    return entries
+
+
+def _is_full_video_transcript_row(row: dict[str, Any]) -> bool:
+    """Return ``True`` when a parquet row contains one transcript for the whole video."""
+    text = _pick_first(row, ("text", "transcript", "utterance", "segment"))
+    start = _pick_first(row, ("start_ms", "start", "begin"))
+    end = _pick_first(row, ("end_ms", "end", "finish"))
+    if text is None or start is None or end is None:
+        return False
+    return any(key in row for key in ("audio_path", "duration_sec", "text_len", "asr_mode"))
+
+
+def _split_text_words(text: str, *, target_chars: int) -> list[str]:
+    """Split long text into approximately balanced word chunks."""
+    words = text.split()
+    if not words:
+        return []
+
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    for word in words:
+        next_len = current_len + len(word) + (1 if current else 0)
+        if current and next_len > target_chars:
+            chunks.append(" ".join(current))
+            current = [word]
+            current_len = len(word)
+            continue
+        current.append(word)
+        current_len = next_len
+    if current:
+        chunks.append(" ".join(current))
+    return chunks
+
+
+def _split_full_video_text(text: str) -> list[str]:
+    """Split a full-video transcript into pseudo-segments for fragment indexing."""
+    cleaned_text = str(text).strip()
+    if not cleaned_text:
+        return []
+
+    sentence_candidates = [
+        sentence.strip() for sentence in FULL_VIDEO_TRANSCRIPT_SENTENCE_SPLIT_RE.split(cleaned_text) if sentence.strip()
+    ]
+    if not sentence_candidates:
+        return []
+
+    chunks: list[str] = []
+    current_parts: list[str] = []
+    current_len = 0
+
+    def flush_current() -> None:
+        nonlocal current_parts, current_len
+        if current_parts:
+            chunks.append(" ".join(current_parts).strip())
+            current_parts = []
+            current_len = 0
+
+    for sentence in sentence_candidates:
+        sentence_pieces = (
+            _split_text_words(sentence, target_chars=FULL_VIDEO_TRANSCRIPT_TARGET_CHARS)
+            if len(sentence) > FULL_VIDEO_TRANSCRIPT_TARGET_CHARS * 2
+            else [sentence]
+        )
+        for piece in sentence_pieces:
+            piece_len = len(piece)
+            next_len = current_len + piece_len + (1 if current_parts else 0)
+            if current_parts and current_len >= FULL_VIDEO_TRANSCRIPT_MIN_CHARS and next_len > FULL_VIDEO_TRANSCRIPT_TARGET_CHARS:
+                flush_current()
+            current_parts.append(piece)
+            current_len += piece_len + (1 if current_len else 0)
+    flush_current()
+
+    if len(chunks) >= 2 and len(chunks[-1]) < FULL_VIDEO_TRANSCRIPT_MIN_CHARS:
+        chunks[-2] = f"{chunks[-2]} {chunks[-1]}".strip()
+        chunks.pop()
+
+    return [chunk for chunk in chunks if chunk]
+
+
+def _expand_full_video_transcript_row(row: dict[str, Any]) -> list[SubtitleEntry]:
+    """Expand one full-video transcript row into pseudo-segments with proportional timing."""
+    start = _pick_first(row, ("start_ms", "start", "begin"))
+    end = _pick_first(row, ("end_ms", "end", "finish"))
+    text = _pick_first(row, ("text", "transcript", "utterance", "segment"))
+    if start is None or end is None or text is None:
+        return []
+
+    start_ms = _parse_time(start, assume_ms="start_ms" in row)
+    end_ms = _parse_time(end, assume_ms="end_ms" in row)
+    if end_ms <= start_ms:
+        return []
+
+    chunks = _split_full_video_text(str(text))
+    if len(chunks) <= 1:
+        cleaned_text = str(text).strip()
+        return [SubtitleEntry(start_ms=start_ms, end_ms=end_ms, text=cleaned_text)] if cleaned_text else []
+
+    span_ms = end_ms - start_ms
+    weights = [max(len(chunk), 1) for chunk in chunks]
+    total_weight = sum(weights)
+
+    entries: list[SubtitleEntry] = []
+    cursor_ms = start_ms
+    consumed_weight = 0
+    for index, (chunk, weight) in enumerate(zip(chunks, weights, strict=True)):
+        consumed_weight += weight
+        if index == len(chunks) - 1:
+            next_end_ms = end_ms
+        else:
+            ideal_end_ms = start_ms + round(span_ms * consumed_weight / total_weight)
+            remaining_chunks = len(chunks) - index - 1
+            min_end_ms = cursor_ms + 1
+            max_end_ms = end_ms - remaining_chunks
+            next_end_ms = max(min_end_ms, min(ideal_end_ms, max_end_ms))
+        entries.append(SubtitleEntry(start_ms=cursor_ms, end_ms=next_end_ms, text=chunk))
+        cursor_ms = next_end_ms
     return entries
 
 
@@ -437,6 +566,35 @@ def _load_prepared_transcript_bundle(bundle_path: Path) -> Iterable[tuple[str, o
     yield from _iter_transcript_bundle_items(transcript_bundle)
 
 
+def _apply_transcript_bundle(
+    video_index: dict[str, VideoAsset],
+    *,
+    bundle_path: Path,
+    has_explicit_video_index: bool,
+    only_missing: bool = False,
+    root: Path,
+) -> None:
+    """Apply transcripts from one bundle onto the current video index."""
+    for media_key, segments in _load_prepared_transcript_bundle(bundle_path):
+        media_hash = _media_hash(media_key)
+        asset = video_index.get(media_hash)
+        if asset is None:
+            if has_explicit_video_index:
+                continue
+            fallback_file = str(Path("videos") / Path(media_key).name)
+            fallback_path = root / fallback_file
+            asset = VideoAsset(
+                video_file=fallback_file,
+                video_path=str(fallback_path.resolve()) if fallback_path.exists() else None,
+            )
+            video_index[media_hash] = asset
+        if only_missing and asset.transcript_entries:
+            continue
+        entries = _segments_to_entries(segments)
+        if entries:
+            asset.transcript_entries = entries
+
+
 def _load_kaggle_corpus(root: Path, *, prepared_transcripts_path: str | None = None) -> list[VideoAsset]:
     """Load the Kaggle dataset layout rooted at ``root``.
 
@@ -459,21 +617,22 @@ def _load_kaggle_corpus(root: Path, *, prepared_transcripts_path: str | None = N
                 video_path=str(video_path.resolve()) if video_path.exists() else None,
             )
 
-    transcript_bundle_path = Path(prepared_transcripts_path).resolve() if prepared_transcripts_path else root / "transcripts.pkl"
-    for media_key, segments in _load_prepared_transcript_bundle(transcript_bundle_path):
-        media_hash = _media_hash(media_key)
-        asset = video_index.get(media_hash)
-        if asset is None:
-            if has_explicit_video_index:
-                continue
-            fallback_file = str(Path("videos") / Path(media_key).name)
-            fallback_path = root / fallback_file
-            asset = VideoAsset(
-                video_file=fallback_file,
-                video_path=str(fallback_path.resolve()) if fallback_path.exists() else None,
-            )
-            video_index[media_hash] = asset
-        asset.transcript_entries = _segments_to_entries(segments)
+    default_bundle_path = root / "transcripts.pkl"
+    transcript_bundle_path = Path(prepared_transcripts_path).resolve() if prepared_transcripts_path else default_bundle_path
+    _apply_transcript_bundle(
+        video_index,
+        bundle_path=transcript_bundle_path,
+        has_explicit_video_index=has_explicit_video_index,
+        root=root,
+    )
+    if prepared_transcripts_path and transcript_bundle_path != default_bundle_path and default_bundle_path.exists():
+        _apply_transcript_bundle(
+            video_index,
+            bundle_path=default_bundle_path,
+            has_explicit_video_index=has_explicit_video_index,
+            only_missing=True,
+            root=root,
+        )
 
     return sorted(
         [asset for asset in video_index.values() if asset.transcript_entries],

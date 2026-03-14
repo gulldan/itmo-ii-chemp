@@ -16,8 +16,7 @@ def test_load_corpus_allows_transcript_only_manifest(tmp_path: Path) -> None:
 
     manifest = tmp_path / "manifest.csv"
     manifest.write_text(
-        "video_file,transcript_path\n"
-        "clip_001.mp4,clip_001.srt\n",
+        "video_file,transcript_path\nclip_001.mp4,clip_001.srt\n",
         encoding="utf-8",
     )
 
@@ -35,8 +34,7 @@ def test_load_corpus_reads_language_and_backend_hints(tmp_path: Path) -> None:
 
     manifest = tmp_path / "manifest.csv"
     manifest.write_text(
-        "video_file,transcript_path,language,asr_backend\n"
-        "clip_en.mp4,clip_en.srt,en,parakeet\n",
+        "video_file,transcript_path,language,asr_backend\nclip_en.mp4,clip_en.srt,en,parakeet\n",
         encoding="utf-8",
     )
 
@@ -54,8 +52,7 @@ def test_load_corpus_reads_kaggle_transcript_bundle(tmp_path: Path) -> None:
     (videos_dir / "video_abcd1234.webm").write_text("", encoding="utf-8")
 
     (dataset_root / "video_files.csv").write_text(
-        "video_path\n"
-        "videos/video_abcd1234.webm\n",
+        "video_path\nvideos/video_abcd1234.webm\n",
         encoding="utf-8",
     )
     with (dataset_root / "transcripts.pkl").open("wb") as handle:
@@ -87,8 +84,7 @@ def test_load_corpus_reads_external_parquet_transcript_bundle(tmp_path: Path) ->
     (videos_dir / "video_abcd1234.webm").write_text("", encoding="utf-8")
 
     (dataset_root / "video_files.csv").write_text(
-        "video_path\n"
-        "videos/video_abcd1234.webm\n",
+        "video_path\nvideos/video_abcd1234.webm\n",
         encoding="utf-8",
     )
 
@@ -120,8 +116,7 @@ def test_load_corpus_external_bundle_does_not_expand_explicit_video_index(tmp_pa
     (videos_dir / "video_abcd1234.webm").write_text("", encoding="utf-8")
 
     (dataset_root / "video_files.csv").write_text(
-        "video_path\n"
-        "videos/video_abcd1234.webm\n",
+        "video_path\nvideos/video_abcd1234.webm\n",
         encoding="utf-8",
     )
 
@@ -141,11 +136,96 @@ def test_load_corpus_external_bundle_does_not_expand_explicit_video_index(tmp_pa
     assert assets[0].video_file == "videos/video_abcd1234.webm"
 
 
+def test_load_corpus_expands_full_video_parquet_transcript_row(tmp_path: Path) -> None:
+    dataset_root = tmp_path / "video-rag"
+    videos_dir = dataset_root / "videos"
+    videos_dir.mkdir(parents=True)
+    (videos_dir / "video_abcd1234.webm").write_text("", encoding="utf-8")
+
+    (dataset_root / "video_files.csv").write_text(
+        "video_path\nvideos/video_abcd1234.webm\n",
+        encoding="utf-8",
+    )
+
+    parquet_path = tmp_path / "audio_text_full_async_split4.parquet"
+    pl.DataFrame(
+        {
+            "audio_path": ["audio/audio_abcd1234.opus"],
+            "video_file": ["video_abcd1234"],
+            "start": [0.0],
+            "end": [12.0],
+            "duration_sec": [12.0],
+            "text": [
+                "Hello there. General Kenobi. "
+                "This is a much longer sentence that keeps talking about cabinets mirrors and tools so that "
+                "the loader has enough material for one pseudo segment. "
+                "Here is another sentence about bathroom repairs lighting shelves and paint choices which "
+                "should push the transcript over the chunk target. "
+                "Finally we add one more sentence about screws anchors drills and measurements so the test "
+                "cannot collapse back into a single full-video entry."
+            ],
+            "text_len": [468],
+            "asr_mode": ["split4_concat_async"],
+        }
+    ).write_parquet(parquet_path)
+
+    assets = load_corpus(str(dataset_root), prepared_transcripts_path=str(parquet_path))
+
+    assert len(assets) == 1
+    assert assets[0].transcript_entries is not None
+    assert len(assets[0].transcript_entries) >= 2
+    assert assets[0].transcript_entries[0].start_ms == 0
+    assert assets[0].transcript_entries[-1].end_ms == 12_000
+    assert all(entry.end_ms > entry.start_ms for entry in assets[0].transcript_entries)
+
+
+def test_load_corpus_falls_back_to_default_bundle_for_missing_prepared_rows(tmp_path: Path) -> None:
+    dataset_root = tmp_path / "video-rag"
+    videos_dir = dataset_root / "videos"
+    videos_dir.mkdir(parents=True)
+    (videos_dir / "video_abcd1234.webm").write_text("", encoding="utf-8")
+    (videos_dir / "video_ffff0000.mp4").write_text("", encoding="utf-8")
+
+    (dataset_root / "video_files.csv").write_text(
+        "video_path\nvideos/video_abcd1234.webm\nvideos/video_ffff0000.mp4\n",
+        encoding="utf-8",
+    )
+    with (dataset_root / "transcripts.pkl").open("wb") as handle:
+        pickle.dump(
+            {
+                "videos/video_abcd1234.opus": [{"start": 0.0, "end": 2.0, "text": "bundle one"}],
+                "videos/video_ffff0000.opus": [{"start": 0.0, "end": 3.0, "text": "fallback two"}],
+            },
+            handle,
+        )
+
+    parquet_path = tmp_path / "audio_text_full_async_split4.parquet"
+    pl.DataFrame(
+        {
+            "audio_path": ["audio/audio_abcd1234.opus"],
+            "video_file": ["video_abcd1234"],
+            "start": [0.0],
+            "end": [5.0],
+            "duration_sec": [5.0],
+            "text": ["primary transcript. with enough words to keep it valid."],
+            "text_len": [54],
+            "asr_mode": ["split4_concat_async"],
+        }
+    ).write_parquet(parquet_path)
+
+    assets = load_corpus(str(dataset_root), prepared_transcripts_path=str(parquet_path))
+
+    assert [asset.video_file for asset in assets] == ["videos/video_abcd1234.webm", "videos/video_ffff0000.mp4"]
+    assert assets[0].transcript_entries is not None
+    assert assets[0].transcript_entries[0].end_ms == 5000
+    assert assets[1].transcript_entries is not None
+    assert assets[1].transcript_entries[0].text == "fallback two"
+
+
 def test_load_queries_supports_query_id_column(tmp_path: Path) -> None:
     queries_csv = tmp_path / "test.csv"
     queries_csv.write_text(
-        "query_id,question\n"
-        "1102,Where is the bridge scene?\n",
+        "query_id,question\n1102,Where is the bridge scene?\n",
         encoding="utf-8",
     )
 

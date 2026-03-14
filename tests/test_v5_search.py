@@ -377,3 +377,30 @@ def test_local_refinement_can_snap_anchor_to_supported_transcript_boundaries() -
 
     assert refined[0].start_ms == 10_000
     assert refined[0].end_ms == 55_000
+
+
+class _DummyReranker:
+    def score_documents(self, query: str, documents: list[str]) -> list[float]:
+        assert query == "alpha"
+        assert documents == ["weak evidence", "strong evidence"]
+        return [0.1, 0.9]
+
+
+def test_cross_encoder_rerank_can_promote_pairwise_match() -> None:
+    service = SearchService(
+        Config(
+            cross_encoder_rerank_enabled=True,
+            cross_encoder_rerank_limit=2,
+            cross_encoder_rerank_weight=0.8,
+        ),
+        _empty_artifacts(),
+    )
+    hits = [
+        SearchHit(video_file="a.mp4", start_ms=0, end_ms=60_000, score=1.0, fragment_id="a1", text="weak evidence"),
+        SearchHit(video_file="b.mp4", start_ms=0, end_ms=60_000, score=0.95, fragment_id="b1", text="strong evidence"),
+    ]
+
+    reranked = service._cross_encoder_rerank("alpha", hits, _DummyReranker())  # noqa: SLF001
+
+    assert [hit.fragment_id for hit in reranked[:2]] == ["b1", "a1"]
+    assert reranked[0].cross_encoder_score == 0.9

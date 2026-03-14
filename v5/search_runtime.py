@@ -15,6 +15,7 @@ from v5.config import Config
 from v5.contracts import FragmentRecord, SceneRecord, SearchHit, SubtitleEntry
 from v5.index_store import dense_search_fragments, search_fragments
 from v5.normalize import char_ngrams, generate_query_variants, normalize_text, tokenize_words
+from v5.reranker import QwenReranker
 from v5.sparse import SparseBM25
 from v5.text_encoder import TextEncoder
 
@@ -150,6 +151,8 @@ class SearchService:
         text_encoder: TextEncoder,
         top_k: int | None = None,
         use_secondary_rerank: bool | None = None,
+        reranker: QwenReranker | None = None,
+        use_cross_encoder_rerank: bool | None = None,
     ) -> list[SearchHit]:
         """Search the fragment index and return top-k submission-ready hits.
 
@@ -158,6 +161,8 @@ class SearchService:
             text_encoder: Shared text encoder instance.
             top_k: Optional result count override.
             use_secondary_rerank: Optional secondary rerank toggle override.
+            reranker: Optional cross-encoder reranker instance.
+            use_cross_encoder_rerank: Optional cross-encoder rerank toggle override.
 
         Returns:
             Ranked top-k search hits.
@@ -204,6 +209,17 @@ class SearchService:
             t0 = time.perf_counter()
             reranked_hits = self._secondary_rerank(hits, query_variants, query_vectors)
             logger.info("secondary rerank: {:.4f}s", time.perf_counter() - t0)
+
+        apply_cross_encoder_rerank = (
+            self.cfg.cross_encoder_rerank_enabled if use_cross_encoder_rerank is None else use_cross_encoder_rerank
+        )
+        if apply_cross_encoder_rerank:
+            if reranker is None:
+                msg = "Cross-encoder reranker is enabled but not initialized."
+                raise RuntimeError(msg)
+            t0 = time.perf_counter()
+            reranked_hits = self._cross_encoder_rerank(query, reranked_hits, reranker)
+            logger.info("cross-encoder rerank: {:.4f}s", time.perf_counter() - t0)
 
         selected = self._select_diverse_hits(reranked_hits, limit=final_top_k, per_video_cap=self.cfg.max_hits_per_video)
         if self.cfg.local_refinement_enabled:
@@ -901,3 +917,52 @@ class SearchService:
 
         reranked_hits.sort(key=lambda item: item.score, reverse=True)
         return reranked_hits
+
+    def _cross_encoder_rerank(
+        self,
+        query: str,
+        hits: list[SearchHit],
+        reranker: QwenReranker,
+    ) -> list[SearchHit]:
+        """Rescore the best candidate hits with an external pairwise reranker."""
+        rerank_pool = hits[: min(len(hits), self.cfg.cross_encoder_rerank_limit)]
+        if not rerank_pool:
+            return hits
+
+        documents = [self._rerank_document_text(hit) for hit in rerank_pool]
+        rerank_scores = reranker.score_documents(query, documents)
+        if len(rerank_scores) != len(rerank_pool):
+            msg = (
+                "Cross-encoder reranker returned an unexpected number of scores: "
+                f"{len(rerank_scores)} for {len(rerank_pool)} candidates."
+            )
+            raise RuntimeError(msg)
+
+        rank_denom = max(len(rerank_pool) - 1, 1)
+        reranked_hits: list[SearchHit] = []
+        for rank, (hit, cross_encoder_score) in enumerate(zip(rerank_pool, rerank_scores, strict=False)):
+            base_score = 1.0 if len(rerank_pool) == 1 else 1.0 - (rank / rank_denom)
+            combined_score = (
+                self.cfg.cross_encoder_rerank_weight * cross_encoder_score
+                + (1.0 - self.cfg.cross_encoder_rerank_weight) * base_score
+            )
+            reranked_hits.append(
+                replace(
+                    hit,
+                    score=combined_score,
+                    base_rank_score=base_score,
+                    cross_encoder_score=cross_encoder_score,
+                )
+            )
+
+        reranked_hits.sort(key=lambda item: item.score, reverse=True)
+        return reranked_hits + hits[len(rerank_pool) :]
+
+    def _rerank_document_text(self, hit: SearchHit) -> str:
+        """Return the best available candidate text for pairwise reranking."""
+        if hit.text:
+            return hit.text
+        fragment_index = self.artifacts.fragment_index_by_id.get(hit.fragment_id)
+        if fragment_index is None:
+            return ""
+        return self.artifacts.fragments[fragment_index].fragment_text

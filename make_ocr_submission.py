@@ -51,10 +51,10 @@ def fuzzy_dedup(df: pd.DataFrame, threshold: float = 0.75) -> pd.DataFrame:
     merged_rows: list[dict] = []
 
     for vid, group in df.sort_values(["video_id", "start_ms"]).groupby("video_id"):
-        texts = group["text"].values
-        starts = group["start_ms"].values
-        ends = group["end_ms"].values
-        embeds = group["embedding"].values
+        texts = group["text"].to_numpy()
+        starts = group["start_ms"].to_numpy()
+        ends = group["end_ms"].to_numpy()
+        embeds = group["embedding"].to_numpy()
 
         # Build runs of similar consecutive segments
         run_start = 0

@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import pickle
 import time
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 from huggingface_hub import snapshot_download
@@ -67,7 +69,7 @@ def extract_audio_wav(source_path: str) -> str:
     return wav_path
 
 
-def build_recognizer(model_path: str):
+def build_recognizer(model_path: str) -> Any:
     """Create sherpa-onnx offline recognizer."""
     import sherpa_onnx
 
@@ -84,11 +86,10 @@ def build_recognizer(model_path: str):
     )
 
 
-def transcribe_file(audio_path: str, recognizer, vad_model) -> list[dict]:
+def transcribe_file(audio_path: str, recognizer: Any, vad_model: Any) -> list[dict]:
     """Transcribe one audio file, return segments in transcripts.pkl format."""
     wav_path = extract_audio_wav(audio_path)
     wav_tensor = read_audio(wav_path, sampling_rate=SAMPLE_RATE)
-    audio_dur = len(wav_tensor) / SAMPLE_RATE
 
     speech_timestamps = get_speech_timestamps(
         wav_tensor,
@@ -140,12 +141,12 @@ def get_original_key(audio_filename: str, original_keys: set[str]) -> str | None
     return f"videos/video_{hash_id}{ext}"
 
 
-def main():
+def main() -> None:
     logger.info("=== Parakeet TDT 0.6B v2 ASR pipeline ===")
 
     # Load original transcripts to get the key mapping
     with open(os.path.join(DATASET_ROOT, "transcripts.pkl"), "rb") as f:
-        original_transcripts = pickle.load(f)
+        original_transcripts = pickle.load(f)  # noqa: S301
     original_keys = set(original_transcripts.keys())
     logger.info("Original transcripts: {} keys", len(original_keys))
 
@@ -159,14 +160,14 @@ def main():
     vad_model = load_silero_vad(onnx=True)
 
     # Get list of audio files (skip extracted _16k.wav files)
-    audio_files = sorted(f for f in os.listdir(AUDIO_DIR) if not f.endswith("_16k.wav"))
+    audio_files = sorted(f.name for f in Path(AUDIO_DIR).iterdir() if not f.name.endswith("_16k.wav"))
     logger.info("Found {} audio files", len(audio_files))
 
     # Load checkpoint if exists
     results = {}
     if os.path.exists(CHECKPOINT_PKL):
         with open(CHECKPOINT_PKL, "rb") as f:
-            results = pickle.load(f)
+            results = pickle.load(f)  # noqa: S301
         logger.info("Loaded checkpoint with {} completed files", len(results))
 
     total = len(audio_files)

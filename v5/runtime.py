@@ -17,6 +17,7 @@ from v5.contracts import FragmentRecord, SceneRecord, SearchHit, load_corpus
 from v5.fragment_builder import FragmentBuilder
 from v5.index_store import build_index
 from v5.persistence import load_index, save_index
+from v5.reranker import QwenReranker
 from v5.search_runtime import SearchArtifacts, SearchService
 from v5.sparse import SparseBM25, char_trigram_tokenizer, word_tokenizer
 from v5.text_encoder import TextEncoder
@@ -38,6 +39,7 @@ class Pipeline:
         self.char_bm25: SparseBM25 | None = None
         self.qdrant: QdrantClient | None = None
         self.text_encoder: TextEncoder | None = None
+        self.reranker: QwenReranker | None = None
         self._scene_index_by_id: dict[str, int] = {}
         self._fragment_index_by_id: dict[str, int] = {}
         self._fragment_indexes_by_scene_id: dict[str, list[int]] = {}
@@ -207,22 +209,44 @@ class Pipeline:
         if self.text_encoder is None:
             self.text_encoder = TextEncoder(
                 self.cfg.text_model_name,
+                backend=self.cfg.text_encoder_backend,
                 local_files_only=self.cfg.text_model_local_files_only,
                 trust_remote_code=self.cfg.text_model_trust_remote_code,
                 query_prompt_name=self.cfg.text_query_prompt_name,
                 encode_batch_size=self.cfg.text_batch_size,
                 max_seq_length=self.cfg.text_max_seq_length,
                 text_device=self.cfg.text_device,
+                vllm_gpu_memory_utilization=self.cfg.vllm_gpu_memory_utilization,
+                vllm_tensor_parallel_size=self.cfg.vllm_tensor_parallel_size,
             )
+
+    def _ensure_reranker(self, *, force: bool = False) -> None:
+        """Create the optional cross-encoder reranker lazily for query-time use."""
+        if self.reranker is not None or (not force and not self.cfg.cross_encoder_rerank_enabled):
+            return
+        self.reranker = QwenReranker(
+            self.cfg.cross_encoder_rerank_model_name,
+            local_files_only=self.cfg.text_model_local_files_only,
+            trust_remote_code=self.cfg.text_model_trust_remote_code,
+            batch_size=self.cfg.cross_encoder_rerank_batch_size,
+            max_length=self.cfg.cross_encoder_rerank_max_length,
+            instruction=self.cfg.cross_encoder_rerank_instruction,
+            text_device=self.cfg.text_device,
+        )
 
     def warm_text_encoder(self) -> None:
         """Preload the query-time text encoder."""
         self._ensure_text_encoder()
+        self._ensure_reranker()
         self._ensure_scene_vectors()
+
+    def _should_encode_scene_vectors(self) -> bool:
+        """Return ``True`` when dense scene embeddings are required by the runtime."""
+        return self.cfg.dense_search_strategy == "scene_then_fragment"
 
     def _ensure_scene_vectors(self) -> None:
         """Encode scene-level vectors lazily for restored legacy indices."""
-        if not self.scenes or self.scene_text_vectors.size != 0:
+        if not self._should_encode_scene_vectors() or not self.scenes or self.scene_text_vectors.size != 0:
             return
         self._ensure_text_encoder()
         if self.text_encoder is None:
@@ -338,8 +362,12 @@ class Pipeline:
 
         t0 = time.perf_counter()
         scene_texts = [scene.scene_text or "[no dialogue]" for scene in self.scenes]
-        self.scene_text_vectors = self.text_encoder.encode_documents(scene_texts)
-        logger.info("scene dense encoding: {} scenes in {:.2f}s", len(scene_texts), time.perf_counter() - t0)
+        if self._should_encode_scene_vectors():
+            self.scene_text_vectors = self.text_encoder.encode_documents(scene_texts)
+            logger.info("scene dense encoding: {} scenes in {:.2f}s", len(scene_texts), time.perf_counter() - t0)
+        else:
+            self.scene_text_vectors = np.array([], dtype=np.float32)
+            logger.info("scene dense encoding skipped: strategy={}", self.cfg.dense_search_strategy)
 
         fragment_texts = [fragment.fragment_text or "[no dialogue]" for fragment in self.fragments]
         should_encode_fragment_vectors = not (
@@ -413,13 +441,20 @@ class Pipeline:
         )
         logger.info("pipeline save_index: {:.2f}s -> {}", time.perf_counter() - t0, path)
 
-    def search(self, query: str, top_k: int | None = None, use_secondary_rerank: bool | None = None) -> list[SearchHit]:
+    def search(
+        self,
+        query: str,
+        top_k: int | None = None,
+        use_secondary_rerank: bool | None = None,
+        use_cross_encoder_rerank: bool | None = None,
+    ) -> list[SearchHit]:
         """Search the corpus and return top fragments in submission-ready format.
 
         Args:
             query: User query text.
             top_k: Optional override for the number of returned hits.
             use_secondary_rerank: Optional override for the lightweight reranker.
+            use_cross_encoder_rerank: Optional override for the Qwen cross-encoder reranker.
 
         Returns:
             Ranked fragment hits ready for submission or evaluation.
@@ -433,6 +468,8 @@ class Pipeline:
 
         t0 = time.perf_counter()
         self._ensure_text_encoder()
+        if use_cross_encoder_rerank is not False:
+            self._ensure_reranker(force=use_cross_encoder_rerank is True)
         if self.text_encoder is None:
             msg = "Search models are not available."
             raise RuntimeError(msg)
@@ -440,7 +477,14 @@ class Pipeline:
         encoder_dt = time.perf_counter() - t0
 
         t0 = time.perf_counter()
-        results = self.search_service.search(query, self.text_encoder, top_k=top_k, use_secondary_rerank=use_secondary_rerank)
+        results = self.search_service.search(
+            query,
+            self.text_encoder,
+            top_k=top_k,
+            use_secondary_rerank=use_secondary_rerank,
+            reranker=self.reranker,
+            use_cross_encoder_rerank=use_cross_encoder_rerank,
+        )
         logger.info(
             "search: {:.4f}s (encoder_init={:.4f}s), query={!r}, {} results",
             time.perf_counter() - t0 + encoder_dt,

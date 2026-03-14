@@ -41,11 +41,20 @@ def test_cli_defaults_follow_dense60_mainline_profile(tmp_path: Path, monkeypatc
     assert cfg.fragment_lexical_hybrid_enabled is False
     assert cfg.scene_lexical_hybrid_enabled is False
     assert cfg.secondary_rerank_enabled is False
+    assert cfg.cross_encoder_rerank_enabled is False
     assert cfg.local_refinement_enabled is False
     assert cfg.text_model_trust_remote_code is False
     assert cfg.text_query_prompt_name is None
+    assert cfg.text_encoder_backend == "sentence_transformers"
     assert cfg.text_batch_size == 64
     assert cfg.text_max_seq_length is None
+    assert cfg.vllm_gpu_memory_utilization == 0.9
+    assert cfg.vllm_tensor_parallel_size == 1
+    assert cfg.cross_encoder_rerank_model_name == "Qwen/Qwen3-Reranker-0.6B"
+    assert cfg.cross_encoder_rerank_limit == 16
+    assert cfg.cross_encoder_rerank_batch_size == 8
+    assert cfg.cross_encoder_rerank_max_length == 1024
+    assert cfg.cross_encoder_rerank_weight == 0.8
 
 
 def test_cli_boolean_overrides_do_not_flip_defaults_implicitly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -63,16 +72,35 @@ def test_cli_boolean_overrides_do_not_flip_defaults_implicitly(tmp_path: Path, m
             "--no-fragment-lexical-hybrid",
             "--scene-lexical-hybrid",
             "--no-secondary-rerank",
+            "--cross-encoder-rerank",
             "--local-refinement",
             "--prepared-transcripts",
             "dataset/audio_text_segments.parquet",
             "--trust-remote-code",
             "--text-query-prompt-name",
             "query",
+            "--text-encoder-backend",
+            "vllm",
             "--text-batch-size",
             "8",
             "--text-max-seq-length",
             "512",
+            "--vllm-gpu-memory-utilization",
+            "0.82",
+            "--vllm-tensor-parallel-size",
+            "2",
+            "--cross-encoder-rerank-model-name",
+            "output/models/Qwen3-Reranker-0.6B",
+            "--cross-encoder-rerank-limit",
+            "24",
+            "--cross-encoder-rerank-batch-size",
+            "4",
+            "--cross-encoder-rerank-max-length",
+            "768",
+            "--cross-encoder-rerank-weight",
+            "0.65",
+            "--cross-encoder-rerank-instruction",
+            "Judge transcript relevance for video search.",
         ]
     )
     _build_or_load_pipeline(args)
@@ -82,9 +110,19 @@ def test_cli_boolean_overrides_do_not_flip_defaults_implicitly(tmp_path: Path, m
     assert cfg.fragment_lexical_hybrid_enabled is False
     assert cfg.scene_lexical_hybrid_enabled is True
     assert cfg.secondary_rerank_enabled is False
+    assert cfg.cross_encoder_rerank_enabled is True
     assert cfg.local_refinement_enabled is True
     assert cfg.prepared_transcripts_path == "dataset/audio_text_segments.parquet"
     assert cfg.text_model_trust_remote_code is True
     assert cfg.text_query_prompt_name == "query"
+    assert cfg.text_encoder_backend == "vllm"
     assert cfg.text_batch_size == 8
     assert cfg.text_max_seq_length == 512
+    assert cfg.vllm_gpu_memory_utilization == 0.82
+    assert cfg.vllm_tensor_parallel_size == 2
+    assert cfg.cross_encoder_rerank_model_name == "output/models/Qwen3-Reranker-0.6B"
+    assert cfg.cross_encoder_rerank_limit == 24
+    assert cfg.cross_encoder_rerank_batch_size == 4
+    assert cfg.cross_encoder_rerank_max_length == 768
+    assert cfg.cross_encoder_rerank_weight == 0.65
+    assert cfg.cross_encoder_rerank_instruction == "Judge transcript relevance for video search."

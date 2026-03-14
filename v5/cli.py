@@ -58,9 +58,16 @@ def _build_or_load_pipeline(args: argparse.Namespace) -> Pipeline:
     cfg.text_model_local_files_only = not getattr(args, "allow-model-download", False)
     cfg.text_model_trust_remote_code = getattr(args, "trust_remote_code", False)
     cfg.text_query_prompt_name = getattr(args, "text_query_prompt_name", cfg.text_query_prompt_name)
+    cfg.text_encoder_backend = getattr(args, "text_encoder_backend", cfg.text_encoder_backend)
     cfg.text_batch_size = getattr(args, "text_batch_size", cfg.text_batch_size)
     cfg.text_max_seq_length = getattr(args, "text_max_seq_length", cfg.text_max_seq_length)
     cfg.text_device = getattr(args, "text_device", cfg.text_device)
+    cfg.vllm_gpu_memory_utilization = getattr(
+        args,
+        "vllm_gpu_memory_utilization",
+        cfg.vllm_gpu_memory_utilization,
+    )
+    cfg.vllm_tensor_parallel_size = getattr(args, "vllm_tensor_parallel_size", cfg.vllm_tensor_parallel_size)
     cfg.show_progress = not getattr(args, "no_progress", False)
     cfg.gigaam_model_dir = getattr(args, "gigaam_model_dir", cfg.gigaam_model_dir)
     cfg.parakeet_model_dir = getattr(args, "parakeet_model_dir", cfg.parakeet_model_dir)
@@ -73,11 +80,26 @@ def _build_or_load_pipeline(args: argparse.Namespace) -> Pipeline:
     secondary_rerank = getattr(args, "secondary_rerank", None)
     if secondary_rerank is not None:
         cfg.secondary_rerank_enabled = secondary_rerank
+    cross_encoder_rerank = getattr(args, "cross_encoder_rerank", None)
+    if cross_encoder_rerank is not None:
+        cfg.cross_encoder_rerank_enabled = cross_encoder_rerank
     local_refinement = getattr(args, "local_refinement", None)
     if local_refinement is not None:
         cfg.local_refinement_enabled = local_refinement
     if getattr(args, "text_model_name", None):
         cfg.text_model_name = args.text_model_name
+    if getattr(args, "cross_encoder_rerank_model_name", None):
+        cfg.cross_encoder_rerank_model_name = args.cross_encoder_rerank_model_name
+    if getattr(args, "cross_encoder_rerank_limit", None):
+        cfg.cross_encoder_rerank_limit = args.cross_encoder_rerank_limit
+    if getattr(args, "cross_encoder_rerank_batch_size", None):
+        cfg.cross_encoder_rerank_batch_size = args.cross_encoder_rerank_batch_size
+    if getattr(args, "cross_encoder_rerank_max_length", None):
+        cfg.cross_encoder_rerank_max_length = args.cross_encoder_rerank_max_length
+    if getattr(args, "cross_encoder_rerank_weight", None):
+        cfg.cross_encoder_rerank_weight = args.cross_encoder_rerank_weight
+    if getattr(args, "cross_encoder_rerank_instruction", None):
+        cfg.cross_encoder_rerank_instruction = args.cross_encoder_rerank_instruction
     if getattr(args, "qdrant_path", None):
         cfg.qdrant_path = args.qdrant_path
 
@@ -104,7 +126,12 @@ def _cmd_search(args: argparse.Namespace) -> None:
     pipe = _build_or_load_pipeline(args)
     logger.info("searching: query={!r}, top_k={}", args.query, args.top_k)
     t0 = time.perf_counter()
-    hits = pipe.search(args.query, top_k=args.top_k, use_secondary_rerank=getattr(args, "secondary_rerank", None))
+    hits = pipe.search(
+        args.query,
+        top_k=args.top_k,
+        use_secondary_rerank=getattr(args, "secondary_rerank", None),
+        use_cross_encoder_rerank=getattr(args, "cross_encoder_rerank", None),
+    )
     logger.info("search done: {:.4f}s, {} hits", time.perf_counter() - t0, len(hits))
     for rank, hit in enumerate(hits, start=1):
         print(f"#{rank} {hit.video_file} [{fmt_time(hit.start_ms)}-{fmt_time(hit.end_ms)}] score={hit.score:.4f}")
@@ -125,6 +152,7 @@ def _cmd_submit(args: argparse.Namespace) -> None:
             query,
             top_k=top_k,
             use_secondary_rerank=getattr(args, "secondary_rerank", None),
+            use_cross_encoder_rerank=getattr(args, "cross_encoder_rerank", None),
         ),
         top_k=args.top_k,
         time_unit=args.time_unit,
@@ -148,6 +176,7 @@ def _cmd_eval(args: argparse.Namespace) -> None:
             judgement.query,
             top_k=args.top_k,
             use_secondary_rerank=getattr(args, "secondary_rerank", None),
+            use_cross_encoder_rerank=getattr(args, "cross_encoder_rerank", None),
         )
         for judgement in tqdm(
             ground_truth,
@@ -170,7 +199,12 @@ def _cmd_validate(args: argparse.Namespace) -> None:
     use_rerank = getattr(args, "secondary_rerank", None)
 
     def search_fn(query: str, top_k: int) -> list:
-        return pipe.search(query, top_k=top_k, use_secondary_rerank=use_rerank)
+        return pipe.search(
+            query,
+            top_k=top_k,
+            use_secondary_rerank=use_rerank,
+            use_cross_encoder_rerank=getattr(args, "cross_encoder_rerank", None),
+        )
 
     known_lb = args.leaderboard_score
     t0 = time.perf_counter()
@@ -313,6 +347,12 @@ def build_parser() -> argparse.ArgumentParser:
             help="Enable or disable the lightweight final rerank",
         )
         subparser.add_argument(
+            "--cross-encoder-rerank",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable Qwen3 pairwise reranking on the prefiltered candidate pool",
+        )
+        subparser.add_argument(
             "--fragment-lexical-hybrid",
             action=argparse.BooleanOptionalAction,
             default=None,
@@ -408,6 +448,12 @@ def build_parser() -> argparse.ArgumentParser:
             help="Optional sentence-transformers prompt name for queries, e.g. query for Qwen embeddings",
         )
         subparser.add_argument(
+            "--text-encoder-backend",
+            choices=("sentence_transformers", "vllm"),
+            default=defaults.text_encoder_backend,
+            help="Dense embedding runtime backend. Use vllm for larger embedding checkpoints such as Qwen3-Embedding-4B",
+        )
+        subparser.add_argument(
             "--text-batch-size",
             type=int,
             default=defaults.text_batch_size,
@@ -424,6 +470,54 @@ def build_parser() -> argparse.ArgumentParser:
             choices=("auto", "cuda", "cpu"),
             default="auto",
             help="Dense encoder device. Use cuda to fail fast if GPU is unavailable",
+        )
+        subparser.add_argument(
+            "--vllm-gpu-memory-utilization",
+            type=float,
+            default=defaults.vllm_gpu_memory_utilization,
+            help="GPU memory fraction reserved by vLLM when --text-encoder-backend vllm is used",
+        )
+        subparser.add_argument(
+            "--vllm-tensor-parallel-size",
+            type=int,
+            default=defaults.vllm_tensor_parallel_size,
+            help="Tensor parallel degree for the vLLM embedding backend",
+        )
+        subparser.add_argument(
+            "--cross-encoder-rerank-model-name",
+            type=str,
+            default=defaults.cross_encoder_rerank_model_name,
+            help="Cross-encoder reranker model name or local path",
+        )
+        subparser.add_argument(
+            "--cross-encoder-rerank-limit",
+            type=int,
+            default=defaults.cross_encoder_rerank_limit,
+            help="Number of candidates rescored by the pairwise reranker",
+        )
+        subparser.add_argument(
+            "--cross-encoder-rerank-batch-size",
+            type=int,
+            default=defaults.cross_encoder_rerank_batch_size,
+            help="Batch size for Qwen cross-encoder reranking",
+        )
+        subparser.add_argument(
+            "--cross-encoder-rerank-max-length",
+            type=int,
+            default=defaults.cross_encoder_rerank_max_length,
+            help="Max prompt length for Qwen cross-encoder reranking",
+        )
+        subparser.add_argument(
+            "--cross-encoder-rerank-weight",
+            type=float,
+            default=defaults.cross_encoder_rerank_weight,
+            help="Blend weight of the cross-encoder score over the shortlist rank prior",
+        )
+        subparser.add_argument(
+            "--cross-encoder-rerank-instruction",
+            type=str,
+            default=defaults.cross_encoder_rerank_instruction,
+            help="Instruction inserted into the Qwen reranker prompt",
         )
         if allow_query:
             subparser.add_argument("--query", type=str, required=True, help="Search query")

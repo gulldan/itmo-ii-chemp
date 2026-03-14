@@ -11,6 +11,7 @@ from v5.contracts import (
     FragmentGenerationStrategy,
     RetrievalBackend,
     TextDevice,
+    TextEncoderBackend,
     TranscriptStrategy,
 )
 
@@ -26,9 +27,12 @@ class Config:
         text_model_name: Dense encoder model name used for retrieval.
         text_model_trust_remote_code: Whether the embedding model requires remote code at load time.
         text_query_prompt_name: Optional prompt name passed to sentence-transformers for query encoding.
+        text_encoder_backend: Dense encoder runtime backend used for embedding computation.
         text_batch_size: Batch size used for corpus-side dense encoding.
         text_max_seq_length: Optional truncation limit for dense encoder tokenization.
         text_device: Device used by the dense encoder.
+        vllm_gpu_memory_utilization: GPU memory share reserved by the vLLM executor.
+        vllm_tensor_parallel_size: Tensor parallel degree for vLLM embedding models.
         retrieval_backend: Retrieval engine used at query time.
         collection_name: Qdrant collection name for fragment vectors.
         prefetch_limit: Per-branch candidate count before fusion.
@@ -72,6 +76,13 @@ class Config:
         secondary_scene_weight: Weight of the scene-level semantic feature.
         secondary_dense_weight: Weight of the dense similarity feature.
         secondary_lexical_weight: Weight of the lexical similarity feature.
+        cross_encoder_rerank_enabled: Whether to run a heavy pairwise reranker after candidate prefiltering.
+        cross_encoder_rerank_model_name: Model name or local path for the cross-encoder reranker.
+        cross_encoder_rerank_limit: Number of candidates rescored by the cross-encoder.
+        cross_encoder_rerank_batch_size: Batch size used by the reranker.
+        cross_encoder_rerank_max_length: Max input token length for reranker prompts.
+        cross_encoder_rerank_weight: Blend weight of the cross-encoder score over the rank prior.
+        cross_encoder_rerank_instruction: Task instruction injected into the reranker prompt.
         candidate_hits_per_video: Max candidates kept per video before final reranking.
         max_hits_per_video: Max final results allowed from the same video.
         cluster_neighbor_iou_threshold: IoU threshold for merging nearby hits into one cluster.
@@ -104,9 +115,12 @@ class Config:
     text_model_name: str = "intfloat/multilingual-e5-base"
     text_model_trust_remote_code: bool = False
     text_query_prompt_name: str | None = None
+    text_encoder_backend: TextEncoderBackend = "sentence_transformers"
     text_batch_size: int = 64
     text_max_seq_length: int | None = None
     text_device: TextDevice = "auto"
+    vllm_gpu_memory_utilization: float = 0.9
+    vllm_tensor_parallel_size: int = 1
     retrieval_backend: RetrievalBackend = "dense_flat"
     collection_name: str = "fragments_v5"
     prefetch_limit: int = 100
@@ -156,6 +170,13 @@ class Config:
     secondary_scene_weight: float = 0.15
     secondary_dense_weight: float = 0.25
     secondary_lexical_weight: float = 0.15
+    cross_encoder_rerank_enabled: bool = False
+    cross_encoder_rerank_model_name: str = "Qwen/Qwen3-Reranker-0.6B"
+    cross_encoder_rerank_limit: int = 16
+    cross_encoder_rerank_batch_size: int = 8
+    cross_encoder_rerank_max_length: int = 1024
+    cross_encoder_rerank_weight: float = 0.8
+    cross_encoder_rerank_instruction: str = "Given a video search query, retrieve transcript fragments that answer the query."
 
     candidate_hits_per_video: int = 3
     max_hits_per_video: int = 2
