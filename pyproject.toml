@@ -26,6 +26,7 @@ dependencies = [
     "loguru>=0.7.3",
     "tqdm>=4.67.1",
     "onnxtr>=0.8.1",
+    "matplotlib>=3.10.8",
 ]
 
 [project.optional-dependencies]
@@ -40,7 +41,11 @@ dev = [
     "pytest-cov>=5.0",
     "pytest-xdist>=3.0",
     "ty",
-
+    "matplotlib>=3.10.8",
+    "seaborn>=0.13.2",
+    "scikit-learn>=1.8.0",
+    "nbformat>=5.10.4",
+    "ipykernel>=7.2.0",
 ]
 
 

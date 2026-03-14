@@ -19,7 +19,7 @@
 - diversity на query-time path удерживается через cluster-level plateau scoring, staged same-video selection и `max_hits_per_video=2`
 - `qdrant_hybrid` оставлен как опциональный backend для экспериментов, но не является текущим рекомендованным путём
 - `v5` автономен внутри своей папки и не зависит от кода `v1-v4`
-- best-known submission profile на `2026-03-14`: `prepared ASR parquet + Qwen3-Embedding-0.6B + fixed_windows(60/20) + dense_flat`
+- best-known submission profile на `2026-03-14`: `prepared ASR parquet + Qwen3-Embedding-4B via vLLM + fixed_windows(60/20) + dense_flat`
 - ниже в README сохранён журнал недавних прогонов с локальными метриками и leaderboard-результатами, включая неудачные ветки
 
 `v1-v4` остаются как история развития и demo-ветка. Для командной разработки под submission ориентироваться нужно на `v5`.
@@ -95,7 +95,7 @@ HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run python -m v5.cli index \
 
 Для `dataset/audio_text_segments.parquet` этот формат уже совместим с `v5`: loader сопоставляет `video_file` со строками из `dataset/video-rag/video_files.csv` по стабильному media hash и собирает `SubtitleEntry` напрямую из сегментов.
 
-Если хотите повторить лучший на сегодня прогон с `Qwen/Qwen3-Embedding-0.6B`, путь уже проведён через CLI. Для этой модели нужен `trust_remote_code`, а query prompt автоматически переключается на `prompt_name="query"`. Практически удобнее сначала скачать чекпоинт локально, а потом использовать его как `--text-model-name`:
+Если хотите повторить сильный прогон с `Qwen/Qwen3-Embedding-0.6B`, путь уже проведён через CLI. Для этой модели нужен `trust_remote_code`, а query prompt автоматически переключается на `prompt_name="query"`. Практически удобнее сначала скачать чекпоинт локально, а потом использовать его как `--text-model-name`:
 
 ```bash
 uv run python - <<'PY'
@@ -159,10 +159,11 @@ uv run python -m v5.cli index \
 Для этого `4B + vLLM` профиля уже есть полный локальный `eval`:
 
 - локально на train: `FinalScore = 0.3820472163495419`
+- на leaderboard: `0.39552`
 - warm query-time на полном `eval`: `66.11s` на `1892` запросах
 - готовый submission-файл: `output/submission_v5_qwen4b_parakeet_vllm.csv`
 
-Это пока сильнейший локальный embedding-only прогон, но leaderboard для него ещё не зафиксирован, поэтому production-best по LB всё ещё остаётся у `Qwen3-Embedding-0.6B`.
+Это теперь и сильнейший локальный embedding-only прогон, и текущий production-best по leaderboard.
 
 Если хотите попробовать тяжёлый pairwise rerank поверх этого индекса, в `v5` добавлен opt-in stage под `Qwen3-Reranker-0.6B`:
 
@@ -213,7 +214,7 @@ uv run python -m v5.cli search \
 | `output/submission_v5_p012_gpu.csv` | `multi_scale_windows + scene_then_fragment` (`P0/P1/P2`) | `FinalScore = 0.15134` | `0.20525` |
 | `output/submission_v5_b1_dense_only_nms_caps.csv` | `multi_scale_windows + scene_then_fragment + strong NMS/per-video cap`, lexical hybrid выключен | `FinalScore = 0.19142` | `0.25595` |
 | `output/submission_v5_qwen_parakeet.csv` | `dense_flat + fixed_windows(60s, stride 20s) + prepared ASR parquet (Parakeet v3) + Qwen3-Embedding-0.6B` | `FinalScore = 0.31210` | `0.36124` |
-| `output/submission_v5_qwen4b_parakeet_vllm.csv` | `dense_flat + fixed_windows(60s, stride 20s) + prepared ASR parquet (Parakeet v3) + Qwen3-Embedding-4B via vLLM` | `FinalScore = 0.38205` | `n/a` |
+| `output/submission_v5_qwen4b_parakeet_vllm.csv` | `dense_flat + fixed_windows(60s, stride 20s) + prepared ASR parquet (Parakeet v3) + Qwen3-Embedding-4B via vLLM` | `FinalScore = 0.38205` | `0.39552` |
 
 ### Журнал Недавних Прогонов
 
@@ -223,15 +224,16 @@ uv run python -m v5.cli search \
 | --- | --- | --- | --- | --- |
 | `output/submission_v5_best_local_current.csv` | `output/index_v5_p012_gpu.pkl` в B1-подобном режиме: `multi_scale_windows + scene_then_fragment + dense_flat + no fragment lexical + no scene lexical + no secondary rerank` | `FinalScore = 0.18437` | `0.24302` | локально лучший `p012`-прогон, но снова хуже старого `dense60` на LB |
 | `output/submission_v5_dense60_clustered_current.csv` | `dense60++`: `fixed_windows(60/20) + dense_flat + fragment_only + clustered diversity`, без lexical, без rerank, без local refinement | `FinalScore = 0.16711` | `0.22577` | cluster-level postprocess поднял локалку, но просел на hidden test |
-| `output/submission_v5_qwen_parakeet.csv` | `dataset/audio_text_segments.parquet` (`Parakeet TDT 0.6B v3` segments) + `Qwen3-Embedding-0.6B` + `fixed_windows(60/20)` | `FinalScore = 0.31210` | `0.36124` | текущий production-best |
-| `output/submission_v5_qwen4b_parakeet_vllm.csv` | тот же `dataset/audio_text_segments.parquet`, но `Qwen3-Embedding-4B` через `vLLM 0.17.1`, `text_max_seq_length=512`, `text_batch_size=1`, `gpu_memory_utilization=0.70` | `FinalScore = 0.38205` | `n/a` | текущий strongest local run; submission собран, LB ещё не проверен |
+| `output/submission_v5_qwen_parakeet.csv` | `dataset/audio_text_segments.parquet` (`Parakeet TDT 0.6B v3` segments) + `Qwen3-Embedding-0.6B` + `fixed_windows(60/20)` | `FinalScore = 0.31210` | `0.36124` | предыдущий production-best; остаётся сильным fallback |
+| `output/submission_v5_qwen4b_parakeet_vllm.csv` | тот же `dataset/audio_text_segments.parquet`, но `Qwen3-Embedding-4B` через `vLLM 0.17.1`, `text_max_seq_length=512`, `text_batch_size=1`, `gpu_memory_utilization=0.70` | `FinalScore = 0.38205` | `0.39552` | текущий production-best |
 | `output/submission_v5_qwen_full_async_split4.csv` | `dataset/audio_text_full_async_split4.parquet` как full-video ASR bundle, развёрнутый в pseudo-segments; `Qwen3-Embedding-0.6B`, `text_max_seq_length=256`, `text_batch_size=8` | `FinalScore = 0.32162` | `0.35016` | локально выше `qwen_parakeet`, но LB хуже |
 | `output/submission_v5_qwen_full_async_split4_seq1024_b1.csv` | тот же `audio_text_full_async_split4.parquet`, но `text_max_seq_length=1024`, `text_batch_size=1` | `FinalScore = 0.31563` | `0.34934` | увеличение контекста не спасло full-video transcript branch |
 
 Что важно из этого журнала:
 
-- лучший зафиксированный leaderboard score всё ещё у `output/submission_v5_qwen_parakeet.csv`: `0.36124`
-- `output/submission_v5_qwen4b_parakeet_vllm.csv` сейчас лучший локальный прогон: `0.38205`, но без leaderboard-подтверждения его нельзя автоматически считать новым production-best
+- лучший зафиксированный leaderboard score теперь у `output/submission_v5_qwen4b_parakeet_vllm.csv`: `0.39552`
+- переход `Qwen3-Embedding-0.6B -> Qwen3-Embedding-4B via vLLM` на том же `Parakeet`-bundle дал `+0.03428` leaderboard-пункта
+- `output/submission_v5_qwen4b_parakeet_vllm.csv` одновременно лучший локальный прогон (`0.38205`) и новый production-best
 - `dataset/audio_text_full_async_split4.parquet` не стал новой main line заменой, хотя локальная метрика выросла: `0.31210 -> 0.32162`
 - ухудшение `0.35016 -> 0.34934` при переходе `seq=256 -> seq=1024` показывает, что проблема не в ужатом контексте Qwen, а скорее в full-video формате ASR и вынужденной pseudo-segmentation
 - `dense60_clustered_current` и `best_local_current` отдельно подтверждают, что межсемейная локальная валидация может переоценивать ветки, которые leaderboard потом наказывает
@@ -255,8 +257,9 @@ uv run python -m v5.cli search \
 
 Что из этого следует:
 
-- лучший реальный leaderboard score теперь у `output/submission_v5_qwen_parakeet.csv`: `0.36124`
-- новый Qwen + Parakeet профиль обгоняет старый `dense60` на `+0.09544` leaderboard-пункта
+- лучший реальный leaderboard score теперь у `output/submission_v5_qwen4b_parakeet_vllm.csv`: `0.39552`
+- новый `Qwen3-Embedding-4B + vLLM + Parakeet` профиль обгоняет старый `dense60` на `+0.12972` leaderboard-пункта
+- по сравнению с `Qwen3-Embedding-0.6B + Parakeet` прирост составил `+0.03428` leaderboard-пункта
 - на этом переходе локальная метрика тоже двинулась в правильную сторону: `0.15354` apples-to-apples dense60 -> `0.31210`
 - ветка `P0/P1/P2` сама по себе оказалась слабой на LB: `0.20525`
 - жёсткий `NMS/per-video cap` сильно спас multiscale-ветку: `0.20525 -> 0.25595`, то есть `+0.05070` на LB
