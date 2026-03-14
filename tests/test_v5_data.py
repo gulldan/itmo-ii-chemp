@@ -2,9 +2,10 @@
 
 # ruff: noqa: S101
 
+import pickle
 from pathlib import Path
 
-from v5.contracts import load_corpus
+from v5.contracts import load_corpus, load_ground_truth, load_queries
 
 
 def test_load_corpus_allows_transcript_only_manifest(tmp_path: Path) -> None:
@@ -42,3 +43,73 @@ def test_load_corpus_reads_language_and_backend_hints(tmp_path: Path) -> None:
     assert len(assets) == 1
     assert assets[0].language_hint == "en"
     assert assets[0].asr_backend_hint == "parakeet_tdt_0_6b_v2"
+
+
+def test_load_corpus_reads_kaggle_transcript_bundle(tmp_path: Path) -> None:
+    dataset_root = tmp_path / "video-rag"
+    videos_dir = dataset_root / "videos"
+    videos_dir.mkdir(parents=True)
+    (videos_dir / "video_abcd1234.webm").write_text("", encoding="utf-8")
+
+    (dataset_root / "video_files.csv").write_text(
+        "video_path\n"
+        "videos/video_abcd1234.webm\n",
+        encoding="utf-8",
+    )
+    with (dataset_root / "transcripts.pkl").open("wb") as handle:
+        pickle.dump(
+            {
+                "videos/video_abcd1234.opus": [
+                    {"start": 0.0, "end": 1.25, "text": "Hello there"},
+                    {"start": 1.25, "end": 3.0, "text": "General Kenobi"},
+                ]
+            },
+            handle,
+        )
+
+    assets = load_corpus(str(dataset_root))
+
+    assert len(assets) == 1
+    assert assets[0].video_file == "videos/video_abcd1234.webm"
+    assert assets[0].video_path == str((videos_dir / "video_abcd1234.webm").resolve())
+    assert assets[0].transcript_entries is not None
+    assert len(assets[0].transcript_entries) == 2
+    assert assets[0].transcript_entries[0].start_ms == 0
+    assert assets[0].transcript_entries[1].end_ms == 3000
+
+
+def test_load_queries_supports_query_id_column(tmp_path: Path) -> None:
+    queries_csv = tmp_path / "test.csv"
+    queries_csv.write_text(
+        "query_id,question\n"
+        "1102,Where is the bridge scene?\n",
+        encoding="utf-8",
+    )
+
+    queries = load_queries(str(queries_csv))
+
+    assert len(queries) == 1
+    assert queries[0].entry_id == "1102"
+    assert queries[0].id_column == "query_id"
+    assert queries[0].query == "Where is the bridge scene?"
+
+
+def test_load_ground_truth_supports_question_id_and_multilingual_columns(tmp_path: Path) -> None:
+    ground_truth_csv = tmp_path / "train_qa.csv"
+    ground_truth_csv.write_text(
+        "fragment_id,question_id,question_en,question_ru,video_file,start,end\n"
+        "frag_1,7,How to board?,Как сесть?,videos/video_abcd1234.webm,12.5,20.0\n"
+        "frag_2,7,How to board?,Как сесть?,videos/video_ffff0000.mp4,30.0,45.0\n",
+        encoding="utf-8",
+    )
+
+    judgements = load_ground_truth(str(ground_truth_csv))
+
+    assert len(judgements) == 1
+    assert judgements[0].entry_id == "7"
+    assert judgements[0].query == "Как сесть?"
+    assert [fragment.video_file for fragment in judgements[0].relevant_fragments] == [
+        "videos/video_abcd1234.webm",
+        "videos/video_ffff0000.mp4",
+    ]
+    assert judgements[0].relevant_fragments[0].start_ms == 12500

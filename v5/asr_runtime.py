@@ -6,9 +6,9 @@ import os
 import shutil
 import subprocess
 import time
+from typing import Any
 
 import numpy as np
-import sherpa_onnx
 from huggingface_hub import snapshot_download
 from loguru import logger
 from silero_vad import get_speech_timestamps, load_silero_vad, read_audio
@@ -16,6 +16,22 @@ from silero_vad import get_speech_timestamps, load_silero_vad, read_audio
 from v5.asr import AsrModelSpec, AsrPlan
 
 SAMPLE_RATE: int = 16_000
+
+try:
+    import sherpa_onnx
+except Exception as exc:  # pragma: no cover - depends on local native runtime
+    sherpa_onnx = None  # type: ignore[assignment]
+    _SHERPA_ONNX_IMPORT_ERROR: Exception | None = exc
+else:
+    _SHERPA_ONNX_IMPORT_ERROR = None
+
+
+def _require_asr_runtime() -> Any:
+    """Return the sherpa-onnx module or raise a clear runtime error."""
+    if sherpa_onnx is not None:
+        return sherpa_onnx
+    msg = "sherpa_onnx runtime is unavailable; install the native onnxruntime dependencies before using ASR."
+    raise RuntimeError(msg) from _SHERPA_ONNX_IMPORT_ERROR
 
 
 def download_model(model: AsrModelSpec) -> str:
@@ -91,6 +107,7 @@ def run_transducer_asr(video_path: str, model: AsrModelSpec) -> list[dict[str, i
     Returns:
         Recognized transcript rows with millisecond timestamps.
     """
+    sherpa = _require_asr_runtime()
     total_t0 = time.perf_counter()
 
     t0 = time.perf_counter()
@@ -120,7 +137,7 @@ def run_transducer_asr(video_path: str, model: AsrModelSpec) -> list[dict[str, i
     logger.info("VAD: {:.2f}s, {} speech segments", time.perf_counter() - t0, len(speech_timestamps))
 
     t0 = time.perf_counter()
-    recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+    recognizer = sherpa.OfflineRecognizer.from_transducer(
         encoder=os.path.join(model_path, model.encoder_filename),
         decoder=os.path.join(model_path, model.decoder_filename),
         joiner=os.path.join(model_path, model.joiner_filename),
@@ -151,12 +168,13 @@ def run_transducer_asr(video_path: str, model: AsrModelSpec) -> list[dict[str, i
                 "text": text,
             }
         )
-    logger.info("ASR decode: {:.2f}s, {} segments -> {} entries",
-                 time.perf_counter() - t0, len(speech_timestamps), len(entries))
-    logger.info("ASR TOTAL for {}: {:.2f}s (RTF={:.2f}x)",
-                 os.path.basename(video_path),
-                 time.perf_counter() - total_t0,
-                 (time.perf_counter() - total_t0) / max(audio_duration_sec, 0.01))
+    logger.info("ASR decode: {:.2f}s, {} segments -> {} entries", time.perf_counter() - t0, len(speech_timestamps), len(entries))
+    logger.info(
+        "ASR TOTAL for {}: {:.2f}s (RTF={:.2f}x)",
+        os.path.basename(video_path),
+        time.perf_counter() - total_t0,
+        (time.perf_counter() - total_t0) / max(audio_duration_sec, 0.01),
+    )
 
     return entries
 

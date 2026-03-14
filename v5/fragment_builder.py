@@ -110,6 +110,63 @@ class FragmentBuilder:
         Returns:
             Candidate windows as ``(start_ms, end_ms, text)`` tuples.
         """
+        if self.cfg.fragment_generation_strategy == "multi_scale_windows":
+            return self._collect_multi_scale_window_candidates(entries)
+        if self.cfg.fragment_generation_strategy == "fixed_windows":
+            return self._collect_fixed_window_candidates(entries)
+        return self._collect_legacy_fragment_candidates(entries)
+
+    def _collect_fixed_window_candidates(self, entries: list[SubtitleEntry]) -> list[tuple[int, int, str]]:
+        """Generate transcript-aligned fixed windows similar to the Kaggle baseline."""
+        return self._collect_sliding_window_candidates(entries, (self.cfg.fragment_window_sec,))
+
+    def _collect_multi_scale_window_candidates(self, entries: list[SubtitleEntry]) -> list[tuple[int, int, str]]:
+        """Generate transcript-aligned windows across multiple durations."""
+        window_sizes = self.cfg.fragment_multi_windows_sec or (self.cfg.fragment_window_sec,)
+        return self._collect_sliding_window_candidates(entries, window_sizes)
+
+    def _collect_sliding_window_candidates(
+        self,
+        entries: list[SubtitleEntry],
+        window_sizes_sec: tuple[float, ...] | list[float],
+    ) -> list[tuple[int, int, str]]:
+        """Generate transcript-aligned windows for one or more target durations."""
+        stride_ms = max(int(self.cfg.fragment_stride_sec * 1000), 1)
+        total_end_ms = entries[-1].end_ms
+
+        candidates: list[tuple[int, int, str]] = []
+        seen: set[tuple[int, int, str]] = set()
+
+        def add_candidate(start_ms: int, end_ms: int, text: str) -> None:
+            cleaned_text = text.strip()
+            if not cleaned_text or end_ms <= start_ms:
+                return
+            key = (start_ms, end_ms, cleaned_text)
+            if key in seen:
+                return
+            seen.add(key)
+            candidates.append(key)
+
+        for window_size_sec in sorted({float(size) for size in window_sizes_sec if size > 0}):
+            target_ms = max(int(window_size_sec * 1000), 1)
+            cursor_ms = 0
+            while cursor_ms < total_end_ms:
+                window_end_ms = min(cursor_ms + target_ms, total_end_ms)
+                overlaps = [entry for entry in entries if entry.start_ms < window_end_ms and entry.end_ms > cursor_ms]
+                if overlaps:
+                    add_candidate(
+                        cursor_ms,
+                        window_end_ms,
+                        " ".join(entry.text for entry in overlaps),
+                    )
+                if window_end_ms >= total_end_ms:
+                    break
+                cursor_ms += stride_ms
+
+        return candidates[: self.cfg.max_fragments_per_video]
+
+    def _collect_legacy_fragment_candidates(self, entries: list[SubtitleEntry]) -> list[tuple[int, int, str]]:
+        """Generate the original dense set of short adjacent spans."""
         target_ms = int(self.cfg.fragment_window_sec * 1000)
         stride_ms = int(self.cfg.fragment_stride_sec * 1000)
         max_entries = max(1, self.cfg.max_span_entries)

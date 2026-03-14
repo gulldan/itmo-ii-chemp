@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v5.contracts import AsrBackend, AsrSelectionStrategy, TranscriptStrategy
+from v5.contracts import (
+    AsrBackend,
+    AsrSelectionStrategy,
+    DenseSearchStrategy,
+    FragmentGenerationStrategy,
+    RetrievalBackend,
+    TextDevice,
+    TranscriptStrategy,
+)
 
 
 @dataclass
@@ -16,6 +24,8 @@ class Config:
         corpus_root: Optional corpus directory used when no manifest is provided.
         output_dir: Base directory for local artifacts.
         text_model_name: Dense encoder model name used for retrieval.
+        text_device: Device used by the dense encoder.
+        retrieval_backend: Retrieval engine used at query time.
         collection_name: Qdrant collection name for fragment vectors.
         prefetch_limit: Per-branch candidate count before fusion.
         gigaam_model_dir: Local cache directory for the GigaAM model.
@@ -25,26 +35,43 @@ class Config:
         asr_num_threads: CPU thread count used by sherpa-onnx backends.
         qdrant_in_memory: Whether to keep the vector store purely in memory.
         qdrant_path: Filesystem path for persistent local Qdrant storage.
+        qdrant_upsert_batch_size: Number of fragments written per Qdrant upsert.
         transcript_strategy: How transcripts are sourced during preprocessing.
         asr_selection_strategy: How the ASR backend is selected when ASR is used.
         default_asr_backend: Default ASR backend when no asset-level hint is available.
         transcript_cache_dir: Directory for cached transcript JSONL files.
         enable_asr_fallback: Whether to run ASR when prepared transcripts are absent.
+        text_model_local_files_only: Whether to load the dense encoder strictly from local cache.
+        show_progress: Whether to display tqdm progress bars for long-running CLI steps.
         top_k: Default number of search results to return.
         candidate_limit: Fused candidate pool size before deduplication.
         query_variant_limit: Number of normalized query variants to try.
+        fragment_generation_strategy: How transcript windows are turned into fragments.
         fragment_window_sec: Target fragment window length in seconds.
+        fragment_multi_windows_sec: Multi-scale window sizes in seconds.
         fragment_stride_sec: Sliding-window stride in seconds.
         min_fragment_len_sec: Minimum fragment length reserved for future tuning.
         max_span_entries: Maximum number of adjacent transcript entries per span.
         max_transcript_gap_ms: Maximum allowed gap between adjacent transcript entries.
         max_fragments_per_video: Hard cap on indexed fragments per video.
+        dense_search_strategy: Dense retrieval strategy used by the in-memory backend.
+        fragment_lexical_hybrid_enabled: Whether dense_flat fuses lexical fragment retrieval.
+        scene_lexical_hybrid_enabled: Whether scene-first retrieval fuses lexical scene retrieval.
+        scene_candidate_limit: Number of videos considered by scene-level retrieval.
+        scene_fragment_limit: Number of fragment candidates kept per scene.
+        scene_score_weight: Weight of the scene-level score during scene-guided localization.
+        fragment_score_weight: Weight of the fragment-level score during scene-guided localization.
         secondary_rerank_enabled: Whether to run the lightweight second-stage reranker.
         secondary_rerank_limit: Number of candidates considered by the second stage.
         secondary_base_weight: Weight of the fused-rank prior in the second stage.
+        secondary_scene_weight: Weight of the scene-level semantic feature.
         secondary_dense_weight: Weight of the dense similarity feature.
         secondary_lexical_weight: Weight of the lexical similarity feature.
+        candidate_hits_per_video: Max candidates kept per video before final reranking.
+        max_hits_per_video: Max final results allowed from the same video.
         dedupe_iou_threshold: IoU threshold used to collapse overlapping hits.
+        dedupe_containment_threshold: Containment threshold for nested-window suppression.
+        dedupe_midpoint_sec: Midpoint distance threshold for near-identical window suppression.
     """
 
     manifest_path: str | None = None
@@ -52,6 +79,8 @@ class Config:
     output_dir: str = "./output"
 
     text_model_name: str = "intfloat/multilingual-e5-base"
+    text_device: TextDevice = "auto"
+    retrieval_backend: RetrievalBackend = "dense_flat"
     collection_name: str = "fragments_v5"
     prefetch_limit: int = 100
     gigaam_model_dir: str = "./gigaam_v3"
@@ -62,28 +91,46 @@ class Config:
 
     qdrant_in_memory: bool = False
     qdrant_path: str = "./output/qdrant_v5"
+    qdrant_upsert_batch_size: int = 1024
 
     transcript_strategy: TranscriptStrategy = "prefer_asr"
     asr_selection_strategy: AsrSelectionStrategy = "by_language_hint"
     default_asr_backend: AsrBackend = "gigaam_v3"
     transcript_cache_dir: str = "./output/v5_transcripts"
     enable_asr_fallback: bool = False
+    text_model_local_files_only: bool = True
+    show_progress: bool = True
 
     top_k: int = 5
     candidate_limit: int = 64
     query_variant_limit: int = 2
 
-    fragment_window_sec: float = 16.0
-    fragment_stride_sec: float = 8.0
+    fragment_generation_strategy: FragmentGenerationStrategy = "multi_scale_windows"
+    fragment_window_sec: float = 60.0
+    fragment_multi_windows_sec: tuple[float, ...] = (20.0, 40.0, 60.0, 90.0, 120.0)
+    fragment_stride_sec: float = 20.0
     min_fragment_len_sec: float = 2.0
     max_span_entries: int = 3
     max_transcript_gap_ms: int = 1_500
     max_fragments_per_video: int = 512
 
+    dense_search_strategy: DenseSearchStrategy = "scene_then_fragment"
+    fragment_lexical_hybrid_enabled: bool = False
+    scene_lexical_hybrid_enabled: bool = False
+    scene_candidate_limit: int = 24
+    scene_fragment_limit: int = 8
+    scene_score_weight: float = 0.35
+    fragment_score_weight: float = 0.65
+
     secondary_rerank_enabled: bool = True
     secondary_rerank_limit: int = 64
-    secondary_base_weight: float = 0.60
+    secondary_base_weight: float = 0.45
+    secondary_scene_weight: float = 0.15
     secondary_dense_weight: float = 0.25
     secondary_lexical_weight: float = 0.15
 
-    dedupe_iou_threshold: float = 0.85
+    candidate_hits_per_video: int = 3
+    max_hits_per_video: int = 2
+    dedupe_iou_threshold: float = 0.4
+    dedupe_containment_threshold: float = 0.8
+    dedupe_midpoint_sec: float = 10.0

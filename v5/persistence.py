@@ -16,6 +16,7 @@ from v5.sparse import SparseBM25
 def save_index(
     scenes: list[SceneRecord],
     fragments: list[FragmentRecord],
+    scene_text_vectors: np.ndarray,
     fragment_text_vectors: np.ndarray,
     word_bm25: SparseBM25,
     char_bm25: SparseBM25,
@@ -26,6 +27,7 @@ def save_index(
     Args:
         scenes: Coarse scene records.
         fragments: Fragment-level retrieval records.
+        scene_text_vectors: Dense embeddings for scene text.
         fragment_text_vectors: Dense embeddings for fragment text.
         word_bm25: Word-token BM25 encoder state.
         char_bm25: Character-trigram BM25 encoder state.
@@ -36,6 +38,7 @@ def save_index(
         "version": "v5-fast",
         "scenes": scenes,
         "fragments": fragments,
+        "scene_text_vectors": scene_text_vectors,
         "fragment_text_vectors": fragment_text_vectors,
         "word_bm25": word_bm25,
         "char_bm25": char_bm25,
@@ -48,14 +51,14 @@ def save_index(
 
 def load_index(
     path: str,
-) -> tuple[list[SceneRecord], list[FragmentRecord], np.ndarray, SparseBM25, SparseBM25]:
+) -> tuple[list[SceneRecord], list[FragmentRecord], np.ndarray, np.ndarray, SparseBM25, SparseBM25]:
     """Load all V5 retrieval artifacts from a pickle.
 
     Args:
         path: Serialized V5 index path.
 
     Returns:
-        Scenes, fragments, dense vectors, and both sparse encoder states.
+        Scenes, fragments, scene vectors, fragment vectors, and both sparse encoder states.
     """
     t0 = time.perf_counter()
     with open(path, "rb") as handle:
@@ -63,13 +66,22 @@ def load_index(
 
     scenes = payload["scenes"]
     fragments = payload["fragments"]
+    scene_vectors = payload.get("scene_text_vectors", np.array([], dtype=np.float32))
     vectors = payload["fragment_text_vectors"]
-    logger.info("load_index: {:.2f}s, {} scenes, {} fragments, vectors={} -> {}",
-                 time.perf_counter() - t0, len(scenes), len(fragments), vectors.shape, path)
+    logger.info(
+        "load_index: {:.2f}s, {} scenes, {} fragments, scene_vectors={}, fragment_vectors={} -> {}",
+        time.perf_counter() - t0,
+        len(scenes),
+        len(fragments),
+        scene_vectors.shape,
+        vectors.shape,
+        path,
+    )
 
     return (
         scenes,
         fragments,
+        scene_vectors,
         vectors,
         payload["word_bm25"],
         payload["char_bm25"],

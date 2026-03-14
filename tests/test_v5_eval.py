@@ -11,7 +11,7 @@ def test_interval_iou() -> None:
     assert interval_iou(0, 10, 10, 20) == 0.0
 
 
-def test_official_and_strict_metrics_diverge_on_wrong_timestamp() -> None:
+def test_success_rate_requires_both_video_and_iou_match() -> None:
     judgement = QueryJudgement(
         entry_id="1",
         query="hero enters the room",
@@ -19,8 +19,20 @@ def test_official_and_strict_metrics_diverge_on_wrong_timestamp() -> None:
     )
     predictions = [SearchHit(video_file="movie.mp4", start_ms=9000, end_ms=12000)]
 
-    assert success_rate_at_k(predictions, judgement, 1) == 1.0
+    assert success_rate_at_k(predictions, judgement, 1) == 0.0
     assert strict_success_rate_at_k(predictions, judgement, 1) == 0.0
+    assert video_recall_at_k(predictions, judgement, 1) == 1.0
+
+
+def test_metrics_compare_video_identity_by_submission_stem() -> None:
+    judgement = QueryJudgement(
+        entry_id="1",
+        query="spaceship launch",
+        relevant_fragments=[RelevantFragment(video_file="videos/movie.webm", start_ms=1000, end_ms=5000)],
+    )
+    predictions = [SearchHit(video_file="archive/movie.mp4", start_ms=1200, end_ms=4500)]
+
+    assert success_rate_at_k(predictions, judgement, 1) == 1.0
     assert video_recall_at_k(predictions, judgement, 1) == 1.0
 
 
@@ -35,5 +47,6 @@ def test_evaluate_predictions_outputs_final_score() -> None:
     metrics = evaluate_predictions([judgement], predictions)
 
     assert metrics["SR@1"] == 1.0
+    assert metrics["StrictSR@1"] == 1.0
     assert metrics["VR@1"] == 1.0
     assert metrics["FinalScore"] == 1.0

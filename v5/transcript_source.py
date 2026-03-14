@@ -32,6 +32,9 @@ class TranscriptProvider:
             Transcript entries selected according to the configured strategy.
         """
         strategy = self.cfg.transcript_strategy
+        if strategy != "asr_only" and asset.transcript_entries:
+            return list(asset.transcript_entries)
+
         if strategy == "prefer_asr" and asset.video_path:
             asr_entries = self._load_or_build_asr_entries(asset)
             if asr_entries:

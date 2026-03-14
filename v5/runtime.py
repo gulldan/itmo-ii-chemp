@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 from loguru import logger
 from qdrant_client import QdrantClient
+from tqdm.auto import tqdm
 
 from v5.config import Config
 from v5.contracts import FragmentRecord, SceneRecord, SearchHit, load_corpus
@@ -29,12 +30,17 @@ class Pipeline:
         self.cfg = cfg or Config()
         self.scenes: list[SceneRecord] = []
         self.fragments: list[FragmentRecord] = []
+        self.scene_text_vectors: np.ndarray = np.array([], dtype=np.float32)
         self.fragment_text_vectors: np.ndarray = np.array([], dtype=np.float32)
+        self.scene_word_bm25: SparseBM25 | None = None
+        self.scene_char_bm25: SparseBM25 | None = None
         self.word_bm25: SparseBM25 | None = None
         self.char_bm25: SparseBM25 | None = None
         self.qdrant: QdrantClient | None = None
         self.text_encoder: TextEncoder | None = None
+        self._scene_index_by_id: dict[str, int] = {}
         self._fragment_index_by_id: dict[str, int] = {}
+        self._fragment_indexes_by_scene_id: dict[str, list[int]] = {}
 
         self.transcript_provider = TranscriptProvider(self.cfg)
         self.fragment_builder = FragmentBuilder(self.cfg)
@@ -59,16 +65,21 @@ class Pipeline:
         (
             pipe.scenes,
             pipe.fragments,
+            pipe.scene_text_vectors,
             pipe.fragment_text_vectors,
             pipe.word_bm25,
             pipe.char_bm25,
         ) = load_index(path)
         pipe._rebuild_state()
+        pipe._ensure_sparse_indices()
         logger.info("rebuild_state: {:.4f}s ({} fragments)", time.perf_counter() - t0, len(pipe.fragments))
 
-        t0 = time.perf_counter()
-        pipe._build_qdrant(force_rebuild=False)
-        logger.info("qdrant restore: {:.2f}s", time.perf_counter() - t0)
+        if pipe.cfg.retrieval_backend == "qdrant_hybrid":
+            t0 = time.perf_counter()
+            pipe._build_qdrant(force_rebuild=False)
+            logger.info("qdrant restore: {:.2f}s", time.perf_counter() - t0)
+        else:
+            logger.info("qdrant restore skipped: backend={}", pipe.cfg.retrieval_backend)
 
         pipe._refresh_search_service()
         logger.info("PIPELINE RESTORE TOTAL: {:.2f}s", time.perf_counter() - restore_t0)
@@ -76,7 +87,12 @@ class Pipeline:
 
     def _rebuild_state(self) -> None:
         """Rebuild fast lookup structures derived from fragment records."""
+        self._scene_index_by_id = {scene.scene_id: index for index, scene in enumerate(self.scenes)}
         self._fragment_index_by_id = {fragment.fragment_id: index for index, fragment in enumerate(self.fragments)}
+        grouped: dict[str, list[int]] = {}
+        for index, fragment in enumerate(self.fragments):
+            grouped.setdefault(fragment.scene_id, []).append(index)
+        self._fragment_indexes_by_scene_id = grouped
 
     def _qdrant_client(self) -> QdrantClient:
         """Create the local Qdrant client configured for this pipeline."""
@@ -137,6 +153,7 @@ class Pipeline:
 
         build_index(
             client,
+            self.cfg,
             self.cfg.collection_name,
             self.fragments,
             self.fragment_text_vectors,
@@ -150,7 +167,21 @@ class Pipeline:
 
     def _refresh_search_service(self) -> None:
         """Recreate the query-time service from the current in-memory artifacts."""
-        if self.qdrant is None or self.word_bm25 is None or self.char_bm25 is None:
+        if (
+            self.word_bm25 is None
+            or self.char_bm25 is None
+            or self.scene_word_bm25 is None
+            or self.scene_char_bm25 is None
+            or not self.fragments
+        ):
+            self.search_service = None
+            return
+        scene_only_dense = (
+            self.cfg.retrieval_backend == "dense_flat"
+            and self.cfg.dense_search_strategy == "scene_then_fragment"
+            and bool(self.scenes)
+        )
+        if not scene_only_dense and self.fragment_text_vectors.size == 0:
             self.search_service = None
             return
         self.search_service = SearchService(
@@ -159,16 +190,66 @@ class Pipeline:
                 qdrant=self.qdrant,
                 word_bm25=self.word_bm25,
                 char_bm25=self.char_bm25,
+                scene_word_bm25=self.scene_word_bm25,
+                scene_char_bm25=self.scene_char_bm25,
+                scenes=self.scenes,
                 fragments=self.fragments,
+                scene_text_vectors=self.scene_text_vectors,
                 fragment_text_vectors=self.fragment_text_vectors,
+                scene_index_by_id=self._scene_index_by_id,
                 fragment_index_by_id=self._fragment_index_by_id,
+                fragment_indexes_by_scene_id=self._fragment_indexes_by_scene_id,
             ),
         )
 
     def _ensure_text_encoder(self) -> None:
         """Create the shared text encoder lazily when search or indexing needs it."""
         if self.text_encoder is None:
-            self.text_encoder = TextEncoder(self.cfg.text_model_name)
+            self.text_encoder = TextEncoder(
+                self.cfg.text_model_name,
+                local_files_only=self.cfg.text_model_local_files_only,
+                text_device=self.cfg.text_device,
+            )
+
+    def warm_text_encoder(self) -> None:
+        """Preload the query-time text encoder."""
+        self._ensure_text_encoder()
+        self._ensure_scene_vectors()
+
+    def _ensure_scene_vectors(self) -> None:
+        """Encode scene-level vectors lazily for restored legacy indices."""
+        if not self.scenes or self.scene_text_vectors.size != 0:
+            return
+        self._ensure_text_encoder()
+        if self.text_encoder is None:
+            msg = "Failed to initialize text encoder for scene embeddings."
+            raise RuntimeError(msg)
+        scene_texts = [scene.scene_text or "[no dialogue]" for scene in self.scenes]
+        t0 = time.perf_counter()
+        self.scene_text_vectors = self.text_encoder.encode_documents(scene_texts)
+        logger.info("scene encoding: {} scenes in {:.2f}s", len(scene_texts), time.perf_counter() - t0)
+        self._refresh_search_service()
+
+    def _ensure_sparse_indices(self) -> None:
+        """Prepare transient sparse retrieval state for scenes and fragments."""
+        fragment_texts = [fragment.fragment_text or "[no dialogue]" for fragment in self.fragments]
+        if self.word_bm25 is not None:
+            self.word_bm25.prepare_runtime(fragment_texts)
+        if self.char_bm25 is not None:
+            self.char_bm25.prepare_runtime(fragment_texts)
+
+        scene_texts = [scene.scene_text or "[no dialogue]" for scene in self.scenes]
+        if self.scene_word_bm25 is None:
+            self.scene_word_bm25 = SparseBM25(word_tokenizer)
+            self.scene_word_bm25.fit(scene_texts)
+        else:
+            self.scene_word_bm25.prepare_runtime(scene_texts)
+
+        if self.scene_char_bm25 is None:
+            self.scene_char_bm25 = SparseBM25(char_trigram_tokenizer)
+            self.scene_char_bm25.fit(scene_texts)
+        else:
+            self.scene_char_bm25.prepare_runtime(scene_texts)
 
     def run(self) -> None:
         """Index the full corpus described by the config.
@@ -198,7 +279,13 @@ class Pipeline:
         all_scenes: list[SceneRecord] = []
         all_fragments: list[FragmentRecord] = []
         t0 = time.perf_counter()
-        for asset in assets:
+        asset_progress = tqdm(
+            assets,
+            desc="index assets",
+            unit="video",
+            disable=not self.cfg.show_progress,
+        )
+        for asset in asset_progress:
             asset_t0 = time.perf_counter()
             transcript_entries = self.transcript_provider.load_entries(asset)
             transcript_dt = time.perf_counter() - asset_t0
@@ -211,14 +298,24 @@ class Pipeline:
             n_frags = len(built.fragments) if built else 0
             logger.info(
                 "asset {}: transcript={:.2f}s ({} entries), fragments={:.2f}s ({} frags)",
-                asset.video_file, transcript_dt, n_entries, frag_dt, n_frags,
+                asset.video_file,
+                transcript_dt,
+                n_entries,
+                frag_dt,
+                n_frags,
             )
+            asset_progress.set_postfix_str(f"entries={n_entries} frags={n_frags}")
             if built is None:
                 continue
             all_scenes.append(built.scene)
             all_fragments.extend(built.fragments)
-        logger.info("transcript+fragment total: {:.2f}s, {} scenes, {} fragments",
-                     time.perf_counter() - t0, len(all_scenes), len(all_fragments))
+        asset_progress.close()
+        logger.info(
+            "transcript+fragment total: {:.2f}s, {} scenes, {} fragments",
+            time.perf_counter() - t0,
+            len(all_scenes),
+            len(all_fragments),
+        )
 
         if not all_fragments:
             msg = "No transcript fragments were built. Provide transcripts or enable ASR fallback."
@@ -236,25 +333,55 @@ class Pipeline:
         logger.info("text_encoder init: {:.2f}s", time.perf_counter() - t0)
 
         t0 = time.perf_counter()
+        scene_texts = [scene.scene_text or "[no dialogue]" for scene in self.scenes]
+        self.scene_text_vectors = self.text_encoder.encode_documents(scene_texts)
+        logger.info("scene dense encoding: {} scenes in {:.2f}s", len(scene_texts), time.perf_counter() - t0)
+
         fragment_texts = [fragment.fragment_text or "[no dialogue]" for fragment in self.fragments]
-        self.fragment_text_vectors = self.text_encoder.encode_documents(fragment_texts)
-        logger.info("dense encoding: {} fragments in {:.2f}s", len(fragment_texts), time.perf_counter() - t0)
+        should_encode_fragment_vectors = not (
+            self.cfg.retrieval_backend == "dense_flat"
+            and self.cfg.dense_search_strategy == "scene_then_fragment"
+            and self.text_encoder.device == "cpu"
+        )
+        if should_encode_fragment_vectors:
+            t0 = time.perf_counter()
+            self.fragment_text_vectors = self.text_encoder.encode_documents(fragment_texts)
+            logger.info("dense encoding: {} fragments in {:.2f}s", len(fragment_texts), time.perf_counter() - t0)
+        else:
+            self.fragment_text_vectors = np.array([], dtype=np.float32)
+            logger.info(
+                "dense fragment encoding skipped on cpu-only scene search: strategy={} backend={}",
+                self.cfg.dense_search_strategy,
+                self.cfg.retrieval_backend,
+            )
 
         t0 = time.perf_counter()
         self.word_bm25 = SparseBM25(word_tokenizer)
         self.word_bm25.fit(fragment_texts)
         self.char_bm25 = SparseBM25(char_trigram_tokenizer)
         self.char_bm25.fit(fragment_texts)
-        logger.info("sparse BM25 fit: {:.2f}s (vocab: words={}, trigrams={})",
-                     time.perf_counter() - t0,
-                     len(self.word_bm25.vocab), len(self.char_bm25.vocab))
+        self.scene_word_bm25 = SparseBM25(word_tokenizer)
+        self.scene_word_bm25.fit(scene_texts)
+        self.scene_char_bm25 = SparseBM25(char_trigram_tokenizer)
+        self.scene_char_bm25.fit(scene_texts)
+        logger.info(
+            "sparse BM25 fit: {:.2f}s (fragments words={}, fragments trigrams={}, scenes words={}, scenes trigrams={})",
+            time.perf_counter() - t0,
+            len(self.word_bm25.vocab),
+            len(self.char_bm25.vocab),
+            len(self.scene_word_bm25.vocab),
+            len(self.scene_char_bm25.vocab),
+        )
 
-        t0 = time.perf_counter()
-        self._build_qdrant(force_rebuild=True)
-        logger.info("qdrant index build: {:.2f}s", time.perf_counter() - t0)
+        if self.cfg.retrieval_backend == "qdrant_hybrid":
+            t0 = time.perf_counter()
+            self._build_qdrant(force_rebuild=True)
+            logger.info("qdrant index build: {:.2f}s", time.perf_counter() - t0)
+        else:
+            self.qdrant = None
+            logger.info("qdrant index build skipped: backend={}", self.cfg.retrieval_backend)
 
         self._refresh_search_service()
-        self.text_encoder = None
 
         logger.info("PIPELINE TOTAL: {:.2f}s", time.perf_counter() - pipeline_t0)
 
@@ -274,6 +401,7 @@ class Pipeline:
         save_index(
             self.scenes,
             self.fragments,
+            self.scene_text_vectors,
             self.fragment_text_vectors,
             self.word_bm25,
             self.char_bm25,
@@ -304,10 +432,16 @@ class Pipeline:
         if self.text_encoder is None:
             msg = "Search models are not available."
             raise RuntimeError(msg)
+        self._ensure_scene_vectors()
         encoder_dt = time.perf_counter() - t0
 
         t0 = time.perf_counter()
         results = self.search_service.search(query, self.text_encoder, top_k=top_k, use_secondary_rerank=use_secondary_rerank)
-        logger.info("search: {:.4f}s (encoder_init={:.4f}s), query={!r}, {} results",
-                     time.perf_counter() - t0 + encoder_dt, encoder_dt, query[:80], len(results))
+        logger.info(
+            "search: {:.4f}s (encoder_init={:.4f}s), query={!r}, {} results",
+            time.perf_counter() - t0 + encoder_dt,
+            encoder_dt,
+            query[:80],
+            len(results),
+        )
         return results
