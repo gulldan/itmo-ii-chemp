@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from pathlib import Path
+
+from loguru import logger
 
 from v5.config import Config
 from v5.contracts import load_ground_truth, load_queries
@@ -37,8 +40,10 @@ def _build_or_load_pipeline(args: argparse.Namespace) -> Pipeline:
 
     index_path = getattr(args, "index", None)
     if index_path and Path(index_path).exists():
+        logger.info("loading existing index from {}", index_path)
         return Pipeline.from_index(index_path, cfg)
 
+    logger.info("building new index (strategy={}, asr_backend={})", cfg.transcript_strategy, cfg.default_asr_backend)
     pipe = Pipeline(cfg)
     pipe.run()
     if index_path:
@@ -54,7 +59,10 @@ def _cmd_index(args: argparse.Namespace) -> None:
 def _cmd_search(args: argparse.Namespace) -> None:
     """Handle the ``search`` subcommand."""
     pipe = _build_or_load_pipeline(args)
+    logger.info("searching: query={!r}, top_k={}", args.query, args.top_k)
+    t0 = time.perf_counter()
     hits = pipe.search(args.query, top_k=args.top_k, use_secondary_rerank=not args.no_secondary_rerank)
+    logger.info("search done: {:.4f}s, {} hits", time.perf_counter() - t0, len(hits))
     for rank, hit in enumerate(hits, start=1):
         print(f"#{rank} {hit.video_file} [{fmt_time(hit.start_ms)}-{fmt_time(hit.end_ms)}] score={hit.score:.4f}")
         if hit.text:
@@ -65,6 +73,8 @@ def _cmd_submit(args: argparse.Namespace) -> None:
     """Handle the ``submit`` subcommand."""
     pipe = _build_or_load_pipeline(args)
     queries = load_queries(args.queries)
+    logger.info("submit: {} queries, top_k={}", len(queries), args.top_k)
+    t0 = time.perf_counter()
     rows = build_submission_rows(
         queries,
         lambda query, top_k: pipe.search(query, top_k=top_k, use_secondary_rerank=not args.no_secondary_rerank),
@@ -72,6 +82,7 @@ def _cmd_submit(args: argparse.Namespace) -> None:
         time_unit=args.time_unit,
     )
     write_submission_csv(rows, args.output)
+    logger.info("submit done: {:.2f}s, {} rows -> {}", time.perf_counter() - t0, len(rows), args.output)
     print(f"Wrote {len(rows)} rows -> {args.output}")
 
 
@@ -79,11 +90,15 @@ def _cmd_eval(args: argparse.Namespace) -> None:
     """Handle the ``eval`` subcommand."""
     pipe = _build_or_load_pipeline(args)
     ground_truth = load_ground_truth(args.ground_truth)
+    logger.info("eval: {} ground-truth entries, top_k={}", len(ground_truth), args.top_k)
+    t0 = time.perf_counter()
     predictions = {
         judgement.entry_id: pipe.search(judgement.query, top_k=args.top_k, use_secondary_rerank=not args.no_secondary_rerank)
         for judgement in ground_truth
     }
+    logger.info("eval retrieval done: {:.2f}s", time.perf_counter() - t0)
     metrics = evaluate_predictions(ground_truth, predictions)
+    logger.info("eval metrics: {}", json.dumps(metrics, ensure_ascii=False))
     print(json.dumps(metrics, indent=2, ensure_ascii=False))
 
 

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
+
+from loguru import logger
 
 from v5.asr import AsrPlan, resolve_asr_plan
 from v5.asr_runtime import run_asr
@@ -64,11 +67,16 @@ class TranscriptProvider:
         plan = self.resolve_asr_plan(asset)
         cache_path = self._transcript_cache_path(asset, plan)
         if cache_path.exists():
+            logger.info("ASR cache hit: {}", cache_path)
             return load_transcript_entries(str(cache_path))
         if not asset.video_path:
             return []
 
+        logger.info("ASR cache miss, running ASR for {} (backend={})", asset.video_file, plan.backend)
+        t0 = time.perf_counter()
         rows = run_asr(asset.video_path, plan)
+        logger.info("ASR completed for {}: {:.2f}s, {} rows", asset.video_file, time.perf_counter() - t0, len(rows))
+
         entries = [SubtitleEntry(start_ms=int(row["start_ms"]), end_ms=int(row["end_ms"]), text=str(row["text"])) for row in rows]
         if entries:
             with cache_path.open("w", encoding="utf-8") as handle:

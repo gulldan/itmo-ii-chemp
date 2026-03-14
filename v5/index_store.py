@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
+from loguru import logger
 from qdrant_client import QdrantClient, models
 
 from v5.config import Config
@@ -39,6 +42,7 @@ def build_index(
     if client.collection_exists(collection_name):
         client.delete_collection(collection_name)
 
+    t0 = time.perf_counter()
     client.create_collection(
         collection_name=collection_name,
         vectors_config={"text_e5": models.VectorParams(size=text_dim, distance=models.Distance.COSINE)},
@@ -47,7 +51,9 @@ def build_index(
             "char_sparse": models.SparseVectorParams(index=models.SparseIndexParams()),
         },
     )
+    logger.info("qdrant create_collection: {:.4f}s (dim={})", time.perf_counter() - t0, text_dim)
 
+    t0 = time.perf_counter()
     batch_size = 256
     points: list[models.PointStruct] = []
     for index, fragment in enumerate(fragments):
@@ -74,9 +80,13 @@ def build_index(
                 },
             )
         )
+    logger.info("qdrant points prepared: {:.4f}s ({} points)", time.perf_counter() - t0, len(points))
 
+    t0 = time.perf_counter()
     for offset in range(0, len(points), batch_size):
         client.upsert(collection_name=collection_name, points=points[offset : offset + batch_size])
+    logger.info("qdrant upsert: {:.4f}s ({} batches of {})", time.perf_counter() - t0,
+                 (len(points) + batch_size - 1) // batch_size, batch_size)
 
 
 def _points_to_hits(points: list[models.ScoredPoint]) -> list[SearchHit]:
@@ -123,6 +133,7 @@ def _query_variant(
     Returns:
         Search hits returned by fused retrieval.
     """
+    t0 = time.perf_counter()
     prefetch: list[models.Prefetch] = [models.Prefetch(query=query_vector.tolist(), using="text_e5", limit=cfg.prefetch_limit)]
 
     word_indices, word_values = word_bm25.encode_query(query)
@@ -152,7 +163,10 @@ def _query_variant(
         limit=fetch_limit,
         with_payload=True,
     )
-    return _points_to_hits(response.points)
+    hits = _points_to_hits(response.points)
+    logger.debug("_query_variant: {:.4f}s, {} prefetch branches, {} hits, query={!r}",
+                 time.perf_counter() - t0, len(prefetch), len(hits), query[:60])
+    return hits
 
 
 def search_fragments(
@@ -178,6 +192,7 @@ def search_fragments(
     Returns:
         Deduplicated fused hits sorted by score.
     """
+    t0 = time.perf_counter()
     merged: dict[str, SearchHit] = {}
     for variant, query_vector in zip(query_variants, query_vectors, strict=False):
         for hit in _query_variant(client, cfg, word_bm25, char_bm25, variant, query_vector, limit):
@@ -186,4 +201,7 @@ def search_fragments(
                 hit.query_variant = variant
                 merged[hit.fragment_id] = hit
 
-    return sorted(merged.values(), key=lambda item: item.score, reverse=True)
+    result = sorted(merged.values(), key=lambda item: item.score, reverse=True)
+    logger.info("search_fragments: {:.4f}s, {} variants -> {} merged hits",
+                 time.perf_counter() - t0, len(query_variants), len(result))
+    return result

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, replace
 
 import numpy as np
+from loguru import logger
 from qdrant_client import QdrantClient
 
 from v5.config import Config
@@ -91,11 +93,16 @@ class SearchService:
         Returns:
             Ranked top-k search hits.
         """
+        search_t0 = time.perf_counter()
         final_top_k = top_k or self.cfg.top_k
+
+        t0 = time.perf_counter()
         query_variants = self._query_variants(query)
         query_vectors = text_encoder.encode_queries(query_variants)
+        logger.info("query encode: {:.4f}s, {} variants", time.perf_counter() - t0, len(query_variants))
 
         candidate_limit = max(final_top_k, self.cfg.candidate_limit)
+        t0 = time.perf_counter()
         hits = search_fragments(
             self.artifacts.qdrant,
             self.cfg,
@@ -105,13 +112,16 @@ class SearchService:
             query_vectors,
             candidate_limit,
         )
+        logger.info("qdrant retrieval: {:.4f}s, {} hits", time.perf_counter() - t0, len(hits))
         if not hits:
             return []
 
         apply_secondary_rerank = self.cfg.secondary_rerank_enabled if use_secondary_rerank is None else use_secondary_rerank
         reranked_hits = hits
         if apply_secondary_rerank:
+            t0 = time.perf_counter()
             reranked_hits = self._secondary_rerank(hits, query_variants, query_vectors)
+            logger.info("secondary rerank: {:.4f}s", time.perf_counter() - t0)
 
         selected: list[SearchHit] = []
         for hit in reranked_hits:
@@ -121,6 +131,7 @@ class SearchService:
             if len(selected) == final_top_k:
                 break
 
+        logger.info("search total: {:.4f}s, query={!r}", time.perf_counter() - search_t0, query[:80])
         return selected
 
     def _query_variants(self, query: str) -> list[str]:

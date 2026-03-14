@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import pickle
+import time
 
 import numpy as np
+from loguru import logger
 
 from v5.contracts import FragmentRecord, SceneRecord
 from v5.sparse import SparseBM25
@@ -28,6 +31,7 @@ def save_index(
         char_bm25: Character-trigram BM25 encoder state.
         path: Destination pickle path.
     """
+    t0 = time.perf_counter()
     payload = {
         "version": "v5-fast",
         "scenes": scenes,
@@ -38,6 +42,8 @@ def save_index(
     }
     with open(path, "wb") as handle:
         pickle.dump(payload, handle, protocol=pickle.HIGHEST_PROTOCOL)
+    size_mb = os.path.getsize(path) / (1024 * 1024)
+    logger.info("save_index: {:.2f}s, {:.1f} MB -> {}", time.perf_counter() - t0, size_mb, path)
 
 
 def load_index(
@@ -51,13 +57,20 @@ def load_index(
     Returns:
         Scenes, fragments, dense vectors, and both sparse encoder states.
     """
+    t0 = time.perf_counter()
     with open(path, "rb") as handle:
         payload = pickle.load(handle)  # noqa: S301
 
+    scenes = payload["scenes"]
+    fragments = payload["fragments"]
+    vectors = payload["fragment_text_vectors"]
+    logger.info("load_index: {:.2f}s, {} scenes, {} fragments, vectors={} -> {}",
+                 time.perf_counter() - t0, len(scenes), len(fragments), vectors.shape, path)
+
     return (
-        payload["scenes"],
-        payload["fragments"],
-        payload["fragment_text_vectors"],
+        scenes,
+        fragments,
+        vectors,
         payload["word_bm25"],
         payload["char_bm25"],
     )

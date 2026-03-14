@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 
 import numpy as np
 import sherpa_onnx
 from huggingface_hub import snapshot_download
+from loguru import logger
 from silero_vad import get_speech_timestamps, load_silero_vad, read_audio
 
 from v5.asr import AsrModelSpec, AsrPlan
@@ -66,13 +68,16 @@ def extract_audio(video_path: str) -> str:
     """
     wav_path = os.path.splitext(video_path)[0] + "_16k.wav"
     if os.path.exists(wav_path):
+        logger.debug("audio already extracted: {}", wav_path)
         return wav_path
 
+    t0 = time.perf_counter()
     subprocess.run(
         ["ffmpeg", "-y", "-i", video_path, "-ac", "1", "-ar", str(SAMPLE_RATE), "-sample_fmt", "s16", wav_path],
         check=True,
         capture_output=True,
     )
+    logger.info("ffmpeg extract_audio: {:.2f}s -> {}", time.perf_counter() - t0, wav_path)
     return wav_path
 
 
@@ -86,11 +91,24 @@ def run_transducer_asr(video_path: str, model: AsrModelSpec) -> list[dict[str, i
     Returns:
         Recognized transcript rows with millisecond timestamps.
     """
+    total_t0 = time.perf_counter()
+
+    t0 = time.perf_counter()
     model_path = download_model(model)
+    logger.info("ASR model download/check: {:.2f}s ({})", time.perf_counter() - t0, model.repo_id)
+
     wav_path = extract_audio(video_path)
 
+    t0 = time.perf_counter()
     vad_model = load_silero_vad(onnx=True)
+    logger.info("VAD model load: {:.2f}s", time.perf_counter() - t0)
+
+    t0 = time.perf_counter()
     wav_tensor = read_audio(wav_path, sampling_rate=SAMPLE_RATE)
+    audio_duration_sec = len(wav_tensor) / SAMPLE_RATE
+    logger.info("read_audio: {:.2f}s (audio duration: {:.1f}s)", time.perf_counter() - t0, audio_duration_sec)
+
+    t0 = time.perf_counter()
     speech_timestamps: list[dict] = get_speech_timestamps(
         wav_tensor,
         vad_model,
@@ -99,7 +117,9 @@ def run_transducer_asr(video_path: str, model: AsrModelSpec) -> list[dict[str, i
         min_speech_duration_ms=250,
         max_speech_duration_s=30,
     )
+    logger.info("VAD: {:.2f}s, {} speech segments", time.perf_counter() - t0, len(speech_timestamps))
 
+    t0 = time.perf_counter()
     recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
         encoder=os.path.join(model_path, model.encoder_filename),
         decoder=os.path.join(model_path, model.decoder_filename),
@@ -111,7 +131,9 @@ def run_transducer_asr(video_path: str, model: AsrModelSpec) -> list[dict[str, i
         feature_dim=model.feature_dim,
         decoding_method=model.decoding_method,
     )
+    logger.info("ASR recognizer init: {:.2f}s", time.perf_counter() - t0)
 
+    t0 = time.perf_counter()
     wav_array: np.ndarray = wav_tensor.numpy()
     entries: list[dict[str, int | str]] = []
     for timestamp in speech_timestamps:
@@ -129,6 +151,12 @@ def run_transducer_asr(video_path: str, model: AsrModelSpec) -> list[dict[str, i
                 "text": text,
             }
         )
+    logger.info("ASR decode: {:.2f}s, {} segments -> {} entries",
+                 time.perf_counter() - t0, len(speech_timestamps), len(entries))
+    logger.info("ASR TOTAL for {}: {:.2f}s (RTF={:.2f}x)",
+                 os.path.basename(video_path),
+                 time.perf_counter() - total_t0,
+                 (time.perf_counter() - total_t0) / max(audio_duration_sec, 0.01))
 
     return entries
 

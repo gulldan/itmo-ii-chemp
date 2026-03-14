@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from pathlib import Path
 
 import numpy as np
+from loguru import logger
 from qdrant_client import QdrantClient
 
 from v5.config import Config
@@ -49,7 +51,11 @@ class Pipeline:
         Returns:
             Restored pipeline ready for query-time search.
         """
+        restore_t0 = time.perf_counter()
+        logger.info("restoring pipeline from index: {}", path)
         pipe = cls(cfg)
+
+        t0 = time.perf_counter()
         (
             pipe.scenes,
             pipe.fragments,
@@ -58,8 +64,14 @@ class Pipeline:
             pipe.char_bm25,
         ) = load_index(path)
         pipe._rebuild_state()
+        logger.info("rebuild_state: {:.4f}s ({} fragments)", time.perf_counter() - t0, len(pipe.fragments))
+
+        t0 = time.perf_counter()
         pipe._build_qdrant(force_rebuild=False)
+        logger.info("qdrant restore: {:.2f}s", time.perf_counter() - t0)
+
         pipe._refresh_search_service()
+        logger.info("PIPELINE RESTORE TOTAL: {:.2f}s", time.perf_counter() - restore_t0)
         return pipe
 
     def _rebuild_state(self) -> None:
@@ -165,6 +177,8 @@ class Pipeline:
             ValueError: If the corpus source is missing or yields no fragments.
             RuntimeError: If required indexing components cannot be initialized.
         """
+        pipeline_t0 = time.perf_counter()
+
         if not self.cfg.manifest_path and not self.cfg.corpus_root:
             msg = "Set manifest_path or corpus_root for V5."
             raise ValueError(msg)
@@ -174,20 +188,37 @@ class Pipeline:
             msg = "Corpus source is required."
             raise ValueError(msg)
 
+        t0 = time.perf_counter()
         assets = load_corpus(source)
         if not assets:
             msg = f"No videos found for source: {source}"
             raise ValueError(msg)
+        logger.info("load_corpus: {} assets in {:.2f}s", len(assets), time.perf_counter() - t0)
 
         all_scenes: list[SceneRecord] = []
         all_fragments: list[FragmentRecord] = []
+        t0 = time.perf_counter()
         for asset in assets:
+            asset_t0 = time.perf_counter()
             transcript_entries = self.transcript_provider.load_entries(asset)
+            transcript_dt = time.perf_counter() - asset_t0
+
+            frag_t0 = time.perf_counter()
             built = self.fragment_builder.build(asset, transcript_entries)
+            frag_dt = time.perf_counter() - frag_t0
+
+            n_entries = len(transcript_entries)
+            n_frags = len(built.fragments) if built else 0
+            logger.info(
+                "asset {}: transcript={:.2f}s ({} entries), fragments={:.2f}s ({} frags)",
+                asset.video_file, transcript_dt, n_entries, frag_dt, n_frags,
+            )
             if built is None:
                 continue
             all_scenes.append(built.scene)
             all_fragments.extend(built.fragments)
+        logger.info("transcript+fragment total: {:.2f}s, {} scenes, {} fragments",
+                     time.perf_counter() - t0, len(all_scenes), len(all_fragments))
 
         if not all_fragments:
             msg = "No transcript fragments were built. Provide transcripts or enable ASR fallback."
@@ -197,23 +228,35 @@ class Pipeline:
         self.fragments = all_fragments
         self._rebuild_state()
 
+        t0 = time.perf_counter()
         self._ensure_text_encoder()
         if self.text_encoder is None:
             msg = "Failed to initialize text encoder."
             raise RuntimeError(msg)
+        logger.info("text_encoder init: {:.2f}s", time.perf_counter() - t0)
 
+        t0 = time.perf_counter()
         fragment_texts = [fragment.fragment_text or "[no dialogue]" for fragment in self.fragments]
         self.fragment_text_vectors = self.text_encoder.encode_documents(fragment_texts)
+        logger.info("dense encoding: {} fragments in {:.2f}s", len(fragment_texts), time.perf_counter() - t0)
 
+        t0 = time.perf_counter()
         self.word_bm25 = SparseBM25(word_tokenizer)
         self.word_bm25.fit(fragment_texts)
         self.char_bm25 = SparseBM25(char_trigram_tokenizer)
         self.char_bm25.fit(fragment_texts)
+        logger.info("sparse BM25 fit: {:.2f}s (vocab: words={}, trigrams={})",
+                     time.perf_counter() - t0,
+                     len(self.word_bm25.vocab), len(self.char_bm25.vocab))
 
+        t0 = time.perf_counter()
         self._build_qdrant(force_rebuild=True)
-        self._refresh_search_service()
+        logger.info("qdrant index build: {:.2f}s", time.perf_counter() - t0)
 
+        self._refresh_search_service()
         self.text_encoder = None
+
+        logger.info("PIPELINE TOTAL: {:.2f}s", time.perf_counter() - pipeline_t0)
 
     def save_index(self, path: str) -> None:
         """Persist the built V5 index to disk.
@@ -227,6 +270,7 @@ class Pipeline:
         if self.word_bm25 is None or self.char_bm25 is None:
             msg = "Run the pipeline before saving."
             raise RuntimeError(msg)
+        t0 = time.perf_counter()
         save_index(
             self.scenes,
             self.fragments,
@@ -235,6 +279,7 @@ class Pipeline:
             self.char_bm25,
             path,
         )
+        logger.info("pipeline save_index: {:.2f}s -> {}", time.perf_counter() - t0, path)
 
     def search(self, query: str, top_k: int | None = None, use_secondary_rerank: bool | None = None) -> list[SearchHit]:
         """Search the corpus and return top fragments in submission-ready format.
@@ -254,9 +299,15 @@ class Pipeline:
             msg = "Index is not initialized."
             raise RuntimeError(msg)
 
+        t0 = time.perf_counter()
         self._ensure_text_encoder()
         if self.text_encoder is None:
             msg = "Search models are not available."
             raise RuntimeError(msg)
+        encoder_dt = time.perf_counter() - t0
 
-        return self.search_service.search(query, self.text_encoder, top_k=top_k, use_secondary_rerank=use_secondary_rerank)
+        t0 = time.perf_counter()
+        results = self.search_service.search(query, self.text_encoder, top_k=top_k, use_secondary_rerank=use_secondary_rerank)
+        logger.info("search: {:.4f}s (encoder_init={:.4f}s), query={!r}, {} results",
+                     time.perf_counter() - t0 + encoder_dt, encoder_dt, query[:80], len(results))
+        return results
