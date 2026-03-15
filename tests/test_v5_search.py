@@ -815,6 +815,60 @@ def test_local_refinement_can_snap_anchor_to_supported_transcript_boundaries() -
     assert refined[0].end_ms == 55_000
 
 
+def test_local_refinement_keeps_anchor_when_gain_is_too_small() -> None:
+    scene = SceneRecord(
+        scene_id="s1",
+        title_id="a",
+        video_file="a.mp4",
+        start_ms=0,
+        end_ms=70_000,
+        subtitle_text="noise alpha alpha alpha noise",
+        transcript_entries=[
+            SubtitleEntry(start_ms=0, end_ms=10_000, text="noise"),
+            SubtitleEntry(start_ms=10_000, end_ms=25_000, text="alpha"),
+            SubtitleEntry(start_ms=25_000, end_ms=40_000, text="alpha"),
+            SubtitleEntry(start_ms=40_000, end_ms=55_000, text="alpha"),
+            SubtitleEntry(start_ms=55_000, end_ms=70_000, text="noise"),
+        ],
+    )
+    artifacts = _empty_artifacts()
+    artifacts.scenes = [scene]
+    artifacts.scene_index_by_id = {"s1": 0}
+    service = SearchService(
+        Config(
+            local_refinement_enabled=True,
+            local_refinement_top_hits=1,
+            local_refinement_radius_sec=20.0,
+            local_refinement_target_durations_sec=(45.0,),
+            local_refinement_duration_tolerance_sec=0.0,
+            local_refinement_support_limit=3,
+            local_refinement_lexical_weight=0.0,
+            local_refinement_min_gain=0.30,
+        ),
+        artifacts,
+    )
+    anchor = SearchHit(
+        video_file="a.mp4",
+        scene_id="s1",
+        start_ms=0,
+        end_ms=60_000,
+        score=1.0,
+        fragment_id="anchor",
+        text="noise alpha alpha alpha noise",
+        duration_sec=60.0,
+    )
+    support_hits = [
+        anchor,
+        SearchHit(video_file="a.mp4", scene_id="s1", start_ms=10_000, end_ms=55_000, score=0.99, fragment_id="s1"),
+        SearchHit(video_file="a.mp4", scene_id="s1", start_ms=10_000, end_ms=55_000, score=0.98, fragment_id="s2"),
+    ]
+
+    refined = service._refine_selected_hits([anchor], support_hits, ["alpha"])  # noqa: SLF001
+
+    assert refined[0].start_ms == 0
+    assert refined[0].end_ms == 60_000
+
+
 def test_segment_aware_rerank_can_promote_video_with_better_localized_segment() -> None:
     scene_a = SceneRecord(
         scene_id="sa",

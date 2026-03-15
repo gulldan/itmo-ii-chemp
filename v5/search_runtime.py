@@ -599,6 +599,7 @@ class SearchService:
             text=hit.text,
             score=self._local_interval_objective(hit.start_ms, hit.end_ms, hit, limited_support, query_variants, hit.text),
         )
+        baseline_score = best_candidate.score
 
         boundaries = sorted(
             {
@@ -652,6 +653,16 @@ class SearchService:
 
         if best_candidate.start_ms == hit.start_ms and best_candidate.end_ms == hit.end_ms:
             return replace(hit, segment_score=best_candidate.score)
+
+        midpoint_shift_ms = abs(
+            ((best_candidate.start_ms + best_candidate.end_ms) // 2) - ((hit.start_ms + hit.end_ms) // 2)
+        )
+        max_midpoint_shift_ms = int(self.cfg.local_refinement_max_midpoint_shift_sec * 1000)
+        if max_midpoint_shift_ms > 0 and midpoint_shift_ms > max_midpoint_shift_ms:
+            return replace(hit, segment_score=baseline_score)
+
+        if (best_candidate.score - baseline_score) < self.cfg.local_refinement_min_gain:
+            return replace(hit, segment_score=baseline_score)
 
         return replace(
             hit,

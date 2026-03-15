@@ -186,6 +186,8 @@ class Config:
         local_refinement_anchor_weight: Weight of staying aligned with the original anchor.
         local_refinement_shift_penalty: Penalty for moving too far from the anchor midpoint.
         local_refinement_lexical_weight: Lightweight lexical tie-breaker inside local refinement.
+        local_refinement_min_gain: Minimum objective improvement required before accepting a refined interval.
+        local_refinement_max_midpoint_shift_sec: Max allowed midpoint shift of a refined interval; zero disables the guard.
         segment_rerank_enabled: Whether to apply transcript-segment-aware reranking before final top-k selection.
         segment_rerank_top_videos: Number of leading videos eligible for segment-aware reranking.
         segment_rerank_hits_per_video: Number of candidate hits reranked inside each selected video.
@@ -342,6 +344,8 @@ class Config:
     local_refinement_anchor_weight: float = 0.4
     local_refinement_shift_penalty: float = 0.2
     local_refinement_lexical_weight: float = 0.1
+    local_refinement_min_gain: float = 0.0
+    local_refinement_max_midpoint_shift_sec: float = 0.0
     segment_rerank_enabled: bool = True
     segment_rerank_top_videos: int = 8
     segment_rerank_hits_per_video: int = 4
