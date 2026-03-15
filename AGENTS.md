@@ -6,7 +6,7 @@
 
 Главный baseline-контур находится в `v5/`.
 
-Best-known leaderboard score на 2026-03-14: **0.39552** (Qwen3-Embedding-4B + Parakeet v3 + vLLM + dense_flat + fixed_windows 60s/20s).
+Best-known public leaderboard score на 2026-03-15: **0.42569** (Qwen3-Embedding-4B + Parakeet v3 + vLLM + memory + OCR + lexical). Последний локальный FinalScore в той же retrieval-family: **0.429**.
 
 - `v5/` — основной и актуальный путь для retrieval, submission и дальнейших улучшений.
 - `v1/`, `v2/`, `v3/`, `v4/` — исторические итерации, эксперименты и то, что команда уже попробовала. Не использовать их как точку по умолчанию, если задача явно не про них.
@@ -373,7 +373,7 @@ manifest / corpus root
   - не является источником истины для baseline-кода
   - смотреть только если задача явно про фронтенд или презентационный сценарий
 - `presentation/`
-  - слайды (`pres_v3.pptx`) и видео-демо (`itmo-okko-demo.webm`)
+  - финальная презентация (`pres_last.pdf`) и видео-демо (`itmo-okko-demo.webm`)
   - не участвуют в baseline-логике
   - для кодовых задач обычно не нужны
 - `docs/`

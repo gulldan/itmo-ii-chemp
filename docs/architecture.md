@@ -8,10 +8,11 @@
 
 Зафиксированный best-known submission profile на 2026-03-15:
 
-- Leaderboard score: **0.42569**, локальный FinalScore: **0.42715**
+- Leaderboard score: **0.42569**, последний локальный FinalScore: **0.429**
 - Конфигурация: Qwen3-Embedding-4B через vLLM + Parakeet TDT v3 ASR + fixed_windows(60s, stride 20s) + dense retrieval + lexical BM25 + memory retriever + soft topic prior + OCR lexical
 - Время полного eval: 209.78 секунд на 1892 train-запроса
-- Готовый артефакт: `output/submission_v5_qwen4b_parakeet_vllm_union_memory_ocr.csv`
+- Готовый public-LB артефакт: `output/submission_v5_qwen4b_parakeet_vllm_union_memory_ocr.csv`
+- Последний локальный probe внутри той же retrieval-family: `FinalScore = 0.429` (leaderboard для него ещё не зафиксирован)
 - Более простой и быстрый fallback-контур: Qwen3-Embedding-4B + dense_flat (leaderboard 0.39552, менее 1 секунды на запрос)
 
 ## Верхнеуровневая схема
@@ -289,8 +290,8 @@ Topic prior влияет на систему в двух местах:
 
 | Сабмит | Конфигурация | Локальная метрика | Leaderboard |
 |---|---|---|---|
-| `submission_v5_qwen4b_parakeet_vllm_union_memory_ocr.csv` | dense + lexical + memory + topic prior + OCR (Qwen3-Embedding-4B via vLLM) | `FinalScore = 0.42715` | **0.42569** |
-| `local_probe_qwen4b_parakeet_vllm_fieldaware_memory` | field-aware memory + standalone topic router + topic-gated OCR + memory evidence for CE | `FinalScore = 0.42847` | — |
+| `submission_v5_qwen4b_parakeet_vllm_union_memory_ocr.csv` | dense + lexical + memory + topic prior + OCR (Qwen3-Embedding-4B via vLLM) | `FinalScore = 0.42715` (public LB artifact) | **0.42569** |
+| `local_probe_qwen4b_parakeet_vllm_fieldaware_memory` | field-aware memory + standalone topic router + topic-gated OCR + memory evidence for CE | `FinalScore = 0.429` | — |
 | `submission_v5_qwen4b_parakeet_vllm.csv` | dense only (Qwen3-Embedding-4B via vLLM) | `FinalScore = 0.38205` | 0.39552 |
 | `submission_v5_qwen_parakeet.csv` | dense only (Qwen3-Embedding-0.6B) | `FinalScore = 0.31210` | 0.36124 |
 | `submission_v5_dense60.csv` | dense only (multilingual-e5) | `FinalScore = 0.19935` | 0.26580 |
@@ -302,8 +303,8 @@ Topic prior влияет на систему в двух местах:
 
 | Артефакт | Конфигурация | Локальная метрика | Leaderboard | Вывод |
 |---|---|---|---|---|
-| `submission_v5_qwen4b_parakeet_vllm_union_memory_ocr.csv` | dense + lexical + memory + topic prior + OCR | `FinalScore = 0.42715` | **0.42569** | текущий quality-best; 209.78s на полный train eval |
-| `local_probe_qwen4b_parakeet_vllm_fieldaware_memory` | field-aware memory + standalone topic router + topic-gated OCR + memory evidence for CE | `FinalScore = 0.42847` | — | небольшой локальный плюс внутри той же family, но eval вырос до 300.96s и потребовал 176.80s на memory rebuild |
+| `submission_v5_qwen4b_parakeet_vllm_union_memory_ocr.csv` | dense + lexical + memory + topic prior + OCR | `FinalScore = 0.42715` (public LB artifact) | **0.42569** | текущий best-public submission; 209.78s на полный train eval |
+| `local_probe_qwen4b_parakeet_vllm_fieldaware_memory` | field-aware memory + standalone topic router + topic-gated OCR + memory evidence for CE | `FinalScore = 0.429` | — | последний локальный плюс внутри той же family, но eval вырос до 300.96s и потребовал 176.80s на memory rebuild |
 | `submission_v5_qwen4b_parakeet_vllm.csv` | dense only Qwen3-Embedding-4B | `FinalScore = 0.38205` | 0.39552 | быстрый fallback-контур |
 | `index_v5_qwen4b_parakeet_vllm_multiscale.pkl` | Qwen3-Embedding-4B + multi_scale_windows(20,40,60,90,120) | `FinalScore = 0.36073` | 0.37582 | multi-scale не обогнал fixed60; индекс вырос до 74214 фрагментов |
 | `submission_v5_qwen_parakeet.csv` | dense only Qwen3-Embedding-0.6B | `FinalScore = 0.31210` | 0.36124 | предыдущий production-best |
@@ -315,7 +316,7 @@ Topic prior влияет на систему в двух местах:
 ### Ключевые выводы из экспериментов
 
 - Добавление memory retriever + soft topic prior + OCR lexical поверх dense+lexical подняло leaderboard с 0.39552 до 0.42569, но увеличило время eval с 66 до 210 секунд — trade-off между качеством и скоростью
-- Переход к field-aware memory и отдельному topic router дал ещё один локальный прирост (`0.42715 -> 0.42847`), но заметно поднял стоимость прогрева и полного eval, так что следующий обязательный шаг здесь — persistence/cache для augmented index
+- Переход к field-aware memory и отдельному topic router дал ещё один локальный прирост (`0.42715 -> 0.429`), но заметно поднял стоимость прогрева и полного eval, так что следующий обязательный шаг здесь — persistence/cache для augmented index
 - Переход Qwen3-Embedding-0.6B → Qwen3-Embedding-4B via vLLM на том же Parakeet-bundle дал +0.03428 на leaderboard
 - Multi-scale windows (20, 40, 60, 90, 120 секунд) увеличили индекс почти в 5 раз (15025 → 74214 фрагментов), но дали score хуже, чем fixed 60/20
 - Full-video ASR транскрипты (вместо segment-level) не улучшили результат — проблема в формате данных, а не в контексте модели

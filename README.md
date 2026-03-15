@@ -18,6 +18,7 @@
 
 **Лучший score на leaderboard: 0.42569**
 
+- Последний локальный FinalScore: `0.429` в той же retrieval-family; leaderboard для этого probe ещё не зафиксирован
 - 1892 запроса обработаны за 210 секунд в режиме полного качества
 - Инференс полностью локальный, без обращения к внешним API
 - Доступен быстрый fallback-режим: менее 1 секунды на запрос (leaderboard 0.39552)
@@ -58,6 +59,7 @@ flowchart LR
 | Материал | Описание |
 |---|---|
 | [Презентация (Figma)](https://www.figma.com/slides/8wj4mcow2tMVhW2Xe0rPCC/ii_itmo_hack?node-id=47-388) | Финальная презентация проекта |
+| [Презентация (PDF)](presentation/pres_last.pdf) | Локальная версия презентации |
 | [Видео-демо](presentation/itmo-okko-demo.webm) | Демонстрация работы интерфейса поиска |
 | [Интерактивное демо](demo/) | Веб-интерфейс в стиле okko.tv ([инструкция запуска](demo/README.md)) |
 | [Исследование данных (EDA)](eda/REPORT.md) | Анализ датасета: 27 тематик, 4466 фрагментов, статистика и рекомендации |
@@ -78,22 +80,6 @@ flowchart LR
 | Ранний baseline | 0.15250 |
 
 Полная таблица с локальными метриками и анализом экспериментов: [docs/architecture.md](docs/architecture.md#результаты-и-эксперименты).
-
-Локальный следующий refactor-probe поверх текущего best:
-
-- `field-aware memory + standalone topic router + topic-gated OCR + memory evidence for CE`
-- `FinalScore = 0.42847075405214935`
-- `eval retrieval done = 300.96s` на `1892` train queries
-- одноразовая пересборка richer memory artifacts поверх старого индекса: `176.80s`
-- это небольшой внутрисемейный прирост над текущим best-контуром (`0.42715 -> 0.42847`), но LB для этого refactor-прогона ещё не зафиксирован
-
-Следующий retrieval-batch уже внедрён в код, но ещё не промерен:
-
-- `near-duplicate fast-path + stronger travel entity guard`
-- `RU->EN dual-query + answer-bridge enrichment через memory`
-- `evidence-aware secondary rerank + optional learned fusion`
-- `segment-aware rerank inside top routed videos`
-- `bucket-aware memory/OCR/topic weighting`
 
 ## Быстрый старт
 
