@@ -2,16 +2,19 @@
 
 # ruff: noqa: S101
 
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
+import pytest
 
+from v5.auxiliary_retrieval import MemoryArtifacts, MemoryDocument, OcrArtifacts
 from v5.config import Config
 from v5.contracts import FragmentRecord, SceneRecord, SearchHit, SubtitleEntry
 from v5.index_store import dense_search_fragments
 from v5.search_runtime import SearchArtifacts, SearchService
 from v5.sparse import SparseBM25, char_trigram_tokenizer, word_tokenizer
 from v5.text_encoder import TextEncoder
+from v5.topic_router import TopicRouterArtifacts
 
 
 def test_dense_search_fragments_returns_highest_inner_product_hits() -> None:
@@ -59,9 +62,14 @@ def _empty_artifacts() -> SearchArtifacts:
         fragments=[],
         scene_text_vectors=np.array([], dtype=np.float32),
         fragment_text_vectors=np.array([], dtype=np.float32),
+        fragment_visual_vectors=np.array([], dtype=np.float32),
+        memory_artifacts=None,
+        topic_router_artifacts=None,
+        ocr_artifacts=None,
         scene_index_by_id={},
         fragment_index_by_id={},
         fragment_indexes_by_scene_id={},
+        fragment_indexes_by_video_id={},
     )
 
 
@@ -102,9 +110,14 @@ def test_scene_then_fragment_search_can_promote_video_level_match() -> None:
         fragments=fragments,
         scene_text_vectors=np.asarray([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
         fragment_text_vectors=np.asarray([[0.7, 0.3], [0.8, 0.2]], dtype=np.float32),
+        fragment_visual_vectors=np.array([], dtype=np.float32),
+        memory_artifacts=None,
+        topic_router_artifacts=None,
+        ocr_artifacts=None,
         scene_index_by_id={"s1": 0, "s2": 1},
         fragment_index_by_id={"f1": 0, "f2": 1},
         fragment_indexes_by_scene_id={"s1": [0], "s2": [1]},
+        fragment_indexes_by_video_id={"a": [0], "b": [1]},
     )
     cfg = Config(
         retrieval_backend="dense_flat",
@@ -186,9 +199,14 @@ def test_scene_then_fragment_search_works_without_fragment_dense_vectors() -> No
         fragments=fragments,
         scene_text_vectors=np.asarray([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
         fragment_text_vectors=np.array([], dtype=np.float32),
+        fragment_visual_vectors=np.array([], dtype=np.float32),
+        memory_artifacts=None,
+        topic_router_artifacts=None,
+        ocr_artifacts=None,
         scene_index_by_id={"s1": 0, "s2": 1},
         fragment_index_by_id={"f1": 0, "f2": 1, "f3": 2},
         fragment_indexes_by_scene_id={"s1": [0, 1], "s2": [2]},
+        fragment_indexes_by_video_id={"a": [0, 1], "b": [2]},
     )
     cfg = Config(
         retrieval_backend="dense_flat",
@@ -232,9 +250,14 @@ def test_search_caps_results_per_video() -> None:
         fragments=fragments,
         scene_text_vectors=np.asarray([[1.0, 0.0]], dtype=np.float32),
         fragment_text_vectors=np.asarray([[1.0, 0.0], [0.99, 0.01], [0.98, 0.02]], dtype=np.float32),
+        fragment_visual_vectors=np.array([], dtype=np.float32),
+        memory_artifacts=None,
+        topic_router_artifacts=None,
+        ocr_artifacts=None,
         scene_index_by_id={"s1": 0},
         fragment_index_by_id={"f1": 0, "f2": 1, "f3": 2},
         fragment_indexes_by_scene_id={"s1": [0, 1, 2]},
+        fragment_indexes_by_video_id={"a": [0, 1, 2]},
     )
     cfg = Config(
         retrieval_backend="dense_flat",
@@ -279,9 +302,14 @@ def test_search_suppresses_same_video_near_duplicates_by_midpoint() -> None:
         fragments=fragments,
         scene_text_vectors=np.asarray([[1.0, 0.0], [0.8, 0.2]], dtype=np.float32),
         fragment_text_vectors=np.asarray([[1.0, 0.0], [0.99, 0.01], [0.8, 0.2]], dtype=np.float32),
+        fragment_visual_vectors=np.array([], dtype=np.float32),
+        memory_artifacts=None,
+        topic_router_artifacts=None,
+        ocr_artifacts=None,
         scene_index_by_id={"s1": 0, "s2": 1},
         fragment_index_by_id={"f1": 0, "f2": 1, "f3": 2},
         fragment_indexes_by_scene_id={"s1": [0, 1], "s2": [2]},
+        fragment_indexes_by_video_id={"a": [0, 1], "b": [2]},
     )
     cfg = Config(
         retrieval_backend="dense_flat",
@@ -324,6 +352,307 @@ def test_staged_video_cap_prefers_new_video_before_second_hit_from_same_video() 
     selected = service._select_diverse_hits(hits, limit=2, per_video_cap=2)  # noqa: SLF001
 
     assert [hit.fragment_id for hit in selected] == ["a1", "b1"]
+
+
+def test_visual_branch_can_add_one_residual_hit_without_overwriting_text_anchor() -> None:
+    scenes = [
+        SceneRecord(scene_id="s1", title_id="a", video_file="a.mp4", start_ms=0, end_ms=60_000, subtitle_text="alpha"),
+        SceneRecord(scene_id="s2", title_id="b", video_file="b.mp4", start_ms=0, end_ms=60_000, subtitle_text="beta"),
+    ]
+    fragments = [
+        FragmentRecord(fragment_id="f1", scene_id="s1", video_file="a.mp4", start_ms=0, end_ms=60_000, text="alpha"),
+        FragmentRecord(fragment_id="f2", scene_id="s2", video_file="b.mp4", start_ms=0, end_ms=60_000, text="beta"),
+    ]
+    fragment_texts = [fragment.fragment_text for fragment in fragments]
+    scene_texts = [scene.scene_text for scene in scenes]
+    word_bm25 = SparseBM25(word_tokenizer)
+    word_bm25.fit(fragment_texts)
+    char_bm25 = SparseBM25(char_trigram_tokenizer)
+    char_bm25.fit(fragment_texts)
+    scene_word_bm25 = SparseBM25(word_tokenizer)
+    scene_word_bm25.fit(scene_texts)
+    scene_char_bm25 = SparseBM25(char_trigram_tokenizer)
+    scene_char_bm25.fit(scene_texts)
+    artifacts = SearchArtifacts(
+        qdrant=None,
+        word_bm25=word_bm25,
+        char_bm25=char_bm25,
+        scene_word_bm25=scene_word_bm25,
+        scene_char_bm25=scene_char_bm25,
+        scenes=scenes,
+        fragments=fragments,
+        scene_text_vectors=np.asarray([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+        fragment_text_vectors=np.asarray([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+        fragment_visual_vectors=np.asarray([[0.0, 1.0], [1.0, 0.0]], dtype=np.float32),
+        memory_artifacts=None,
+        topic_router_artifacts=None,
+        ocr_artifacts=None,
+        scene_index_by_id={"s1": 0, "s2": 1},
+        fragment_index_by_id={"f1": 0, "f2": 1},
+        fragment_indexes_by_scene_id={"s1": [0], "s2": [1]},
+        fragment_indexes_by_video_id={"a": [0], "b": [1]},
+    )
+    cfg = Config(
+        retrieval_backend="dense_flat",
+        dense_search_strategy="fragment_only",
+        query_variant_limit=1,
+        candidate_limit=2,
+        secondary_rerank_enabled=False,
+        visual_branch_enabled=True,
+        visual_candidate_limit=2,
+        visual_secondary_weight=0.8,
+        visual_secondary_fill_budget=1,
+        candidate_hits_per_video=1,
+        max_hits_per_video=1,
+    )
+    service = SearchService(cfg, artifacts)
+
+    hits = service.search("alpha", cast("TextEncoder", _DummyEncoder()), top_k=2, use_secondary_rerank=False)
+
+    assert [hit.fragment_id for hit in hits] == ["f1", "f2"]
+
+
+def test_memory_retriever_localizes_top_video_and_returns_topic_scores() -> None:
+    fragments = [
+        FragmentRecord(fragment_id="fa", scene_id="sa", video_file="a.mp4", start_ms=0, end_ms=60_000, text="alpha memory"),
+        FragmentRecord(fragment_id="fb", scene_id="sb", video_file="b.mp4", start_ms=0, end_ms=60_000, text="beta travel"),
+    ]
+    memory_docs = [
+        MemoryDocument(
+            document_id="q1:a",
+            question_id="q1",
+            topic="learn-urdu",
+            video_id="a",
+            question_en="alpha memory",
+            answer_en="answer alpha",
+            question_answer_text="alpha memory answer alpha",
+            text="alpha memory answer alpha",
+        ),
+        MemoryDocument(
+            document_id="q2:b",
+            question_id="q2",
+            topic="travel-usa",
+            video_id="b",
+            question_en="beta travel",
+            answer_en="answer beta",
+            question_answer_text="beta travel answer beta",
+            text="beta travel answer beta",
+        ),
+    ]
+    memory_vectors = {"question_en": np.asarray([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)}
+    memory_word = SparseBM25(word_tokenizer)
+    memory_word.fit(["alpha memory", "beta travel"])
+    memory_char = SparseBM25(char_trigram_tokenizer)
+    memory_char.fit(["alpha memory", "beta travel"])
+    artifacts = SearchArtifacts(
+        qdrant=None,
+        word_bm25=SparseBM25(word_tokenizer),
+        char_bm25=SparseBM25(char_trigram_tokenizer),
+        scene_word_bm25=SparseBM25(word_tokenizer),
+        scene_char_bm25=SparseBM25(char_trigram_tokenizer),
+        scenes=[],
+        fragments=fragments,
+        scene_text_vectors=np.array([], dtype=np.float32),
+        fragment_text_vectors=np.asarray([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+        fragment_visual_vectors=np.array([], dtype=np.float32),
+        memory_artifacts=MemoryArtifacts(
+            documents=memory_docs,
+            dense_vectors_by_field=memory_vectors,
+            word_bm25_by_field={"question_en": memory_word},
+            char_bm25_by_field={"question_en": memory_char},
+            exact_question_lookup={"alpha memory": [0], "beta travel": [1]},
+            video_primary_topic={"a": "learn-urdu", "b": "travel-usa"},
+        ),
+        topic_router_artifacts=None,
+        ocr_artifacts=None,
+        scene_index_by_id={},
+        fragment_index_by_id={"fa": 0, "fb": 1},
+        fragment_indexes_by_scene_id={},
+        fragment_indexes_by_video_id={"a": [0], "b": [1]},
+    )
+    cfg = Config(
+        memory_retriever_enabled=True,
+        memory_candidate_limit=4,
+        memory_video_limit=2,
+        memory_fragment_limit=1,
+    )
+    service = SearchService(cfg, artifacts)
+
+    hits, topic_scores = service._memory_fragment_hits(  # noqa: SLF001
+        ["alpha memory"],
+        np.asarray([[1.0, 0.0]], dtype=np.float32),
+        2,
+        topic_predictions=[],
+    )
+
+    assert hits[0].fragment_id == "fa"
+    assert max(topic_scores.items(), key=lambda item: item[1])[0] == "learn-urdu"
+    assert "MEMORY: Q: alpha memory | A: answer alpha" in hits[0].text
+
+
+def test_topic_prior_boosts_hits_from_top_predicted_topic() -> None:
+    artifacts = _empty_artifacts()
+    artifacts.topic_router_artifacts = TopicRouterArtifacts(
+        vectorizer=cast("Any", object()),
+        classifier=cast("Any", object()),
+        labels=("learn-urdu", "travel-usa"),
+        video_primary_topic={"a": "learn-urdu", "b": "travel-usa"},
+    )
+    service = SearchService(
+        Config(
+            topic_prior_enabled=True,
+            topic_prior_weight=0.5,
+            topic_prior_min_confidence=0.4,
+            topic_group_prior_weight=0.1,
+        ),
+        artifacts,
+    )
+    hits = [
+        SearchHit(video_file="a.mp4", start_ms=0, end_ms=60_000, score=1.0, fragment_id="fa"),
+        SearchHit(video_file="b.mp4", start_ms=0, end_ms=60_000, score=1.0, fragment_id="fb"),
+    ]
+
+    boosted = service._apply_topic_prior(hits, [("learn-urdu", 0.9), ("travel-usa", 0.1)])  # noqa: SLF001
+
+    assert boosted[0].fragment_id == "fa"
+    assert boosted[0].score > boosted[1].score
+
+
+def test_memory_entity_guard_prefers_matching_travel_entity() -> None:
+    artifacts = MemoryArtifacts(
+        documents=[
+            MemoryDocument(
+                document_id="q1:usa",
+                question_id="q1",
+                topic="travel-usa",
+                video_id="usa",
+                question_en="guided walk through the USA hidden gems",
+                question_answer_text="guided walk through the USA hidden gems",
+                text="guided walk through the USA hidden gems",
+            ),
+            MemoryDocument(
+                document_id="q2:uae",
+                question_id="q2",
+                topic="travel-uae",
+                video_id="uae",
+                question_en="guided walk through the UAE hidden gems",
+                question_answer_text="guided walk through the UAE hidden gems",
+                text="guided walk through the UAE hidden gems",
+            ),
+        ],
+        dense_vectors_by_field={},
+        word_bm25_by_field={},
+        char_bm25_by_field={},
+        exact_question_lookup={},
+        video_primary_topic={"usa": "travel-usa", "uae": "travel-uae"},
+    )
+    service = SearchService(Config(memory_entity_guard_penalty=0.2), _empty_artifacts())
+
+    assert (
+        service._memory_entity_guard_multiplier(  # noqa: SLF001
+            "guided walk through the UAE hidden gems",
+            artifacts.documents[0],
+        )
+        == 0.2
+    )
+    assert (
+        service._memory_entity_guard_multiplier(  # noqa: SLF001
+            "guided walk through the UAE hidden gems",
+            artifacts.documents[1],
+        )
+        == 1.0
+    )
+
+
+def test_ocr_branch_is_topic_gated() -> None:
+    artifacts = _empty_artifacts()
+    artifacts.ocr_artifacts = OcrArtifacts(
+        fragment_texts=["headline breaking news"],
+        word_bm25=SparseBM25(word_tokenizer),
+        char_bm25=SparseBM25(char_trigram_tokenizer),
+    )
+    service = SearchService(Config(ocr_lexical_enabled=True, ocr_topic_gate_enabled=True), artifacts)
+
+    assert service._ocr_branch_enabled([("news", 0.6)]) is True  # noqa: SLF001
+    assert service._ocr_branch_enabled([("self-defense", 0.9)]) is False  # noqa: SLF001
+
+
+def test_ocr_fragment_hits_use_ocr_text_without_dense_embeddings() -> None:
+    fragments = [
+        FragmentRecord(fragment_id="f1", scene_id="s1", video_file="a.mp4", start_ms=0, end_ms=60_000, text="plain transcript"),
+        FragmentRecord(fragment_id="f2", scene_id="s2", video_file="b.mp4", start_ms=0, end_ms=60_000, text="other transcript"),
+    ]
+    ocr_texts = ["cabinet number 42", ""]
+    word_bm25 = SparseBM25(word_tokenizer)
+    word_bm25.fit(ocr_texts)
+    ocr_artifacts = OcrArtifacts(
+        fragment_texts=ocr_texts,
+        word_bm25=word_bm25,
+        char_bm25=SparseBM25(char_trigram_tokenizer),
+    )
+    artifacts = SearchArtifacts(
+        qdrant=None,
+        word_bm25=SparseBM25(word_tokenizer),
+        char_bm25=SparseBM25(char_trigram_tokenizer),
+        scene_word_bm25=SparseBM25(word_tokenizer),
+        scene_char_bm25=SparseBM25(char_trigram_tokenizer),
+        scenes=[],
+        fragments=fragments,
+        scene_text_vectors=np.array([], dtype=np.float32),
+        fragment_text_vectors=np.array([], dtype=np.float32),
+        fragment_visual_vectors=np.array([], dtype=np.float32),
+        memory_artifacts=None,
+        topic_router_artifacts=None,
+        ocr_artifacts=ocr_artifacts,
+        scene_index_by_id={},
+        fragment_index_by_id={"f1": 0, "f2": 1},
+        fragment_indexes_by_scene_id={},
+        fragment_indexes_by_video_id={"a": [0], "b": [1]},
+    )
+    service = SearchService(Config(), artifacts)
+
+    hits = service._ocr_fragment_hits(word_bm25, ocr_texts, ["42"], 2)  # noqa: SLF001
+
+    assert hits[0].fragment_id == "f1"
+    assert "OCR: cabinet number 42" in hits[0].text
+
+
+def test_search_trace_logging_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    fragment = FragmentRecord(
+        fragment_id="f1",
+        scene_id="s1",
+        video_file="a.mp4",
+        start_ms=0,
+        end_ms=60_000,
+        text="alpha",
+    )
+    artifacts = _empty_artifacts()
+    artifacts.fragments = [fragment]
+    artifacts.fragment_text_vectors = np.asarray([[1.0, 0.0]], dtype=np.float32)
+    artifacts.fragment_index_by_id = {"f1": 0}
+    artifacts.fragment_indexes_by_scene_id = {"s1": [0]}
+    artifacts.fragment_indexes_by_video_id = {"a": [0]}
+
+    recorded: list[str] = []
+
+    def _record(message: str, *args: object) -> None:
+        del args
+        recorded.append(message)
+
+    monkeypatch.setattr("v5.search_runtime.logger.info", _record)
+    monkeypatch.setattr("v5.index_store.logger.info", _record)
+
+    quiet_service = SearchService(Config(trace_search_logging=False), artifacts)
+    quiet_service.search("alpha", cast("TextEncoder", _DummyEncoder()), top_k=1, use_secondary_rerank=False)
+    assert recorded == []
+
+    recorded.clear()
+    verbose_service = SearchService(Config(trace_search_logging=True), artifacts)
+    verbose_service.search("alpha", cast("TextEncoder", _DummyEncoder()), top_k=1, use_secondary_rerank=False)
+
+    assert "query encode: {:.4f}s, {} variants" in recorded
+    assert "dense flat retrieval: {:.4f}s, {} hits" in recorded
+    assert "search total: {:.4f}s, query={!r}" in recorded
 
 
 def test_local_refinement_can_snap_anchor_to_supported_transcript_boundaries() -> None:
@@ -400,7 +729,7 @@ def test_cross_encoder_rerank_can_promote_pairwise_match() -> None:
         SearchHit(video_file="b.mp4", start_ms=0, end_ms=60_000, score=0.95, fragment_id="b1", text="strong evidence"),
     ]
 
-    reranked = service._cross_encoder_rerank("alpha", hits, _DummyReranker())  # noqa: SLF001
+    reranked = service._cross_encoder_rerank("alpha", hits, cast("Any", _DummyReranker()))  # noqa: SLF001
 
     assert [hit.fragment_id for hit in reranked[:2]] == ["b1", "a1"]
     assert reranked[0].cross_encoder_score == 0.9

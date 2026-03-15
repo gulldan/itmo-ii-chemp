@@ -5,18 +5,21 @@ from __future__ import annotations
 import importlib
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import torch
 from loguru import logger
+from PIL import Image
 from sentence_transformers import SentenceTransformer
+from tqdm.auto import tqdm
 
 from v5.contracts import TextDevice
 
 DEFAULT_QWEN3_QUERY_PROMPT = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
+DEFAULT_QWEN3_VL_INSTRUCTION = "Represent the user's input for retrieving relevant video fragments."
 
 
 def can_use_cuda() -> bool:
@@ -132,6 +135,25 @@ def _normalize_embeddings(vectors: np.ndarray) -> np.ndarray:
     return (vectors / norms).astype(np.float32, copy=False)
 
 
+def _iter_chunk_starts(
+    total_items: int,
+    batch_size: int,
+    *,
+    desc: str,
+    show_progress: bool,
+) -> Iterable[int]:
+    """Yield chunk start offsets with an optional progress bar."""
+    starts = range(0, total_items, batch_size)
+    total_batches = (total_items + batch_size - 1) // batch_size
+    return tqdm(
+        starts,
+        total=total_batches,
+        desc=desc,
+        unit="batch",
+        disable=not show_progress,
+    )
+
+
 class _VllmEmbeddingBackend:
     """Embed texts through vLLM pooling models."""
 
@@ -142,7 +164,10 @@ class _VllmEmbeddingBackend:
         trust_remote_code: bool,
         gpu_memory_utilization: float,
         tensor_parallel_size: int,
+        cpu_offload_gb: float,
+        kv_cache_memory_bytes: int | None,
         max_seq_length: int | None,
+        show_progress: bool,
         device: str,
     ) -> None:
         if device != "cuda":
@@ -163,18 +188,28 @@ class _VllmEmbeddingBackend:
             "gpu_memory_utilization": gpu_memory_utilization,
             "tensor_parallel_size": tensor_parallel_size,
         }
+        if cpu_offload_gb > 0:
+            llm_kwargs["cpu_offload_gb"] = cpu_offload_gb
+        if kv_cache_memory_bytes is not None:
+            llm_kwargs["kv_cache_memory_bytes"] = kv_cache_memory_bytes
         if max_seq_length is not None:
             llm_kwargs["max_model_len"] = max_seq_length
         self._max_seq_length = max_seq_length
+        self._show_progress = show_progress
         self._llm = llm_cls(**llm_kwargs)
 
-    def encode(self, texts: Sequence[str], *, batch_size: int) -> np.ndarray:
+    def encode(self, texts: Sequence[str], *, batch_size: int, show_progress: bool = False) -> np.ndarray:
         """Encode texts through vLLM in explicit chunks to cap peak memory."""
         if not texts:
             return np.zeros((0, 0), dtype=np.float32)
         vectors: list[np.ndarray] = []
         effective_batch_size = max(1, batch_size)
-        for start in range(0, len(texts), effective_batch_size):
+        for start in _iter_chunk_starts(
+            len(texts),
+            effective_batch_size,
+            desc="vllm text",
+            show_progress=show_progress and self._show_progress,
+        ):
             chunk = list(texts[start : start + effective_batch_size])
             tokenization_kwargs: dict[str, Any] | None = None
             if self._max_seq_length is not None:
@@ -197,10 +232,197 @@ class _VllmEmbeddingBackend:
         return _normalize_embeddings(np.vstack(vectors))
 
 
+class _VllmMultimodalEmbeddingBackend:
+    """Embed text and image inputs through Qwen3-VL style pooling models."""
+
+    def __init__(
+        self,
+        model_name: str,
+        *,
+        local_files_only: bool,
+        trust_remote_code: bool,
+        gpu_memory_utilization: float,
+        tensor_parallel_size: int,
+        cpu_offload_gb: float,
+        kv_cache_memory_bytes: int | None,
+        max_seq_length: int | None,
+        show_progress: bool,
+        device: str,
+    ) -> None:
+        if device != "cuda":
+            msg = "The multimodal vLLM encoder backend currently requires CUDA."
+            raise RuntimeError(msg)
+        os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+        try:
+            llm_cls = importlib.import_module("vllm").LLM
+        except ImportError as exc:
+            msg = "vLLM is not installed. Run `uv sync --extra vllm` before using --text-encoder-backend vllm_multimodal."
+            raise RuntimeError(msg) from exc
+
+        del local_files_only
+        llm_kwargs: dict[str, Any] = {
+            "model": model_name,
+            "runner": "pooling",
+            "convert": "embed",
+            "trust_remote_code": trust_remote_code,
+            "gpu_memory_utilization": gpu_memory_utilization,
+            "tensor_parallel_size": tensor_parallel_size,
+        }
+        if cpu_offload_gb > 0:
+            llm_kwargs["cpu_offload_gb"] = cpu_offload_gb
+        if kv_cache_memory_bytes is not None:
+            llm_kwargs["kv_cache_memory_bytes"] = kv_cache_memory_bytes
+        if max_seq_length is not None:
+            llm_kwargs["max_model_len"] = max_seq_length
+        self._max_seq_length = max_seq_length
+        self._show_progress = show_progress
+        self._llm = llm_cls(**llm_kwargs)
+
+    def encode_texts(self, texts: Sequence[str], *, batch_size: int, show_progress: bool = False) -> np.ndarray:
+        """Encode text-only inputs through the multimodal embedding model."""
+        prompts = [self._build_text_prompt(text) for text in texts]
+        return self._encode_inputs(prompts, batch_size=batch_size, show_progress=show_progress)
+
+    def encode_images(self, image_paths: Sequence[str | None], *, batch_size: int, show_progress: bool = False) -> np.ndarray:
+        """Encode image-only fragment representations through the multimodal model."""
+        if not image_paths:
+            return np.zeros((0, 0), dtype=np.float32)
+
+        vectors_by_index: dict[int, np.ndarray] = {}
+        embedding_dim = 0
+        effective_batch_size = max(1, batch_size)
+        valid_inputs: list[tuple[int, dict[str, Any]]] = []
+        for index, image_path in enumerate(image_paths):
+            if not image_path:
+                continue
+            image_file = Path(image_path)
+            if not image_file.is_file():
+                continue
+            payload = self._build_image_input(str(image_file))
+            valid_inputs.append((index, payload))
+
+        for start in _iter_chunk_starts(
+            len(valid_inputs),
+            effective_batch_size,
+            desc="vllm image",
+            show_progress=show_progress and self._show_progress,
+        ):
+            chunk = valid_inputs[start : start + effective_batch_size]
+            prompts = cast("Any", [payload for _, payload in chunk])
+            outputs = self._llm.embed(
+                prompts,
+                use_tqdm=False,
+                tokenization_kwargs=self._tokenization_kwargs(),
+            )
+            for (index, _), output in zip(chunk, outputs, strict=False):
+                vector = self._extract_embedding(output)
+                embedding_dim = len(vector)
+                vectors_by_index[index] = vector
+
+        if embedding_dim == 0:
+            return np.zeros((len(image_paths), 0), dtype=np.float32)
+
+        matrix = np.zeros((len(image_paths), embedding_dim), dtype=np.float32)
+        for index, vector in vectors_by_index.items():
+            matrix[index] = vector
+        return _normalize_embeddings(matrix)
+
+    def _encode_inputs(self, prompts: Sequence[str], *, batch_size: int, show_progress: bool = False) -> np.ndarray:
+        """Encode preformatted prompts through vLLM."""
+        if not prompts:
+            return np.zeros((0, 0), dtype=np.float32)
+        vectors: list[np.ndarray] = []
+        effective_batch_size = max(1, batch_size)
+        for start in _iter_chunk_starts(
+            len(prompts),
+            effective_batch_size,
+            desc="vllm multimodal text",
+            show_progress=show_progress and self._show_progress,
+        ):
+            chunk = list(prompts[start : start + effective_batch_size])
+            outputs = self._llm.embed(
+                chunk,
+                use_tqdm=False,
+                tokenization_kwargs=self._tokenization_kwargs(),
+            )
+            for output in outputs:
+                vectors.append(self._extract_embedding(output))
+        return _normalize_embeddings(np.vstack(vectors))
+
+    def _build_text_prompt(self, text: str) -> str:
+        """Render one text input through the official conversation format."""
+        return self._render_prompt(
+            [
+                {"type": "text", "text": text or ""},
+            ]
+        )
+
+    def _build_image_input(self, image_path: str) -> dict[str, Any]:
+        """Render one image document through the official conversation format."""
+        prompt = self._render_prompt([{"type": "image", "image": image_path}])
+        with Image.open(image_path) as image:
+            rgb_image = image.convert("RGB")
+        return {
+            "prompt": prompt,
+            "multi_modal_data": {"image": rgb_image},
+        }
+
+    def _render_prompt(self, user_content: list[dict[str, str]]) -> str:
+        """Apply the official Qwen3-VL conversation template for embeddings."""
+        conversation = [
+            {
+                "role": "system",
+                "content": [{"type": "text", "text": DEFAULT_QWEN3_VL_INSTRUCTION}],
+            },
+            {
+                "role": "user",
+                "content": user_content,
+            },
+        ]
+        tokenizer = getattr(getattr(self._llm, "llm_engine", None), "tokenizer", None)
+        if tokenizer is not None and hasattr(tokenizer, "apply_chat_template"):
+            return tokenizer.apply_chat_template(
+                conversation,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+        processor = getattr(getattr(self._llm, "llm_engine", None), "processor", None)
+        if processor is not None and hasattr(processor, "apply_chat_template"):
+            return processor.apply_chat_template(
+                conversation,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+        msg = "The multimodal vLLM backend did not expose a chat template renderer."
+        raise RuntimeError(msg)
+
+    def _tokenization_kwargs(self) -> dict[str, Any] | None:
+        """Return optional truncation settings for vLLM tokenization."""
+        if self._max_seq_length is None:
+            return None
+        return {
+            "truncation": True,
+            "max_length": self._max_seq_length,
+        }
+
+    def _extract_embedding(self, output: Any) -> np.ndarray:
+        """Extract one pooled embedding vector from a vLLM output object."""
+        embedding = getattr(output.outputs, "embedding", None)
+        if embedding is None:
+            pooled = getattr(output.outputs, "data", None)
+            if pooled is None:
+                msg = "vLLM embed output did not contain an embedding vector."
+                raise RuntimeError(msg)
+            if hasattr(pooled, "detach"):
+                pooled = pooled.detach().cpu().numpy()
+            embedding = pooled
+        return np.asarray(embedding, dtype=np.float32)
+
+
 class TextEncoder:
     """Wrap sentence-transformers for V5 document and query embeddings."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         model_name: str = "intfloat/multilingual-e5-base",
         *,
@@ -213,20 +435,24 @@ class TextEncoder:
         text_device: TextDevice = "auto",
         vllm_gpu_memory_utilization: float = 0.9,
         vllm_tensor_parallel_size: int = 1,
+        vllm_cpu_offload_gb: float = 0.0,
+        vllm_kv_cache_memory_bytes: int | None = None,
+        show_progress: bool = True,
     ) -> None:
         if local_files_only:
             os.environ["HF_HUB_OFFLINE"] = "1"
             os.environ["TRANSFORMERS_OFFLINE"] = "1"
         self.backend = backend
-        if backend == "vllm":
+        if backend in {"vllm", "vllm_multimodal"}:
             self.device = resolve_vllm_text_device(text_device)
         else:
             self.device = resolve_text_device(text_device)
         self.query_prompt_name = resolve_query_prompt_name(model_name, query_prompt_name)
         self.query_prompt_text = resolve_query_prompt_text(model_name, query_prompt_name)
         self.encode_batch_size = encode_batch_size
+        self.show_progress = show_progress
         self.dim = 0
-        self.model: SentenceTransformer | _VllmEmbeddingBackend
+        self.model: SentenceTransformer | _VllmEmbeddingBackend | _VllmMultimodalEmbeddingBackend
         if backend == "sentence_transformers":
             model = SentenceTransformer(
                 model_name,
@@ -245,7 +471,23 @@ class TextEncoder:
                 trust_remote_code=trust_remote_code,
                 gpu_memory_utilization=vllm_gpu_memory_utilization,
                 tensor_parallel_size=vllm_tensor_parallel_size,
+                cpu_offload_gb=vllm_cpu_offload_gb,
+                kv_cache_memory_bytes=vllm_kv_cache_memory_bytes,
                 max_seq_length=max_seq_length,
+                show_progress=show_progress,
+                device=self.device,
+            )
+        elif backend == "vllm_multimodal":
+            self.model = _VllmMultimodalEmbeddingBackend(
+                model_name,
+                local_files_only=local_files_only,
+                trust_remote_code=trust_remote_code,
+                gpu_memory_utilization=vllm_gpu_memory_utilization,
+                tensor_parallel_size=vllm_tensor_parallel_size,
+                cpu_offload_gb=vllm_cpu_offload_gb,
+                kv_cache_memory_bytes=vllm_kv_cache_memory_bytes,
+                max_seq_length=max_seq_length,
+                show_progress=show_progress,
                 device=self.device,
             )
         else:
@@ -272,15 +514,18 @@ class TextEncoder:
             vectors = model.encode(
                 list(texts),
                 batch_size=effective_batch_size,
-                show_progress_bar=True,
+                show_progress_bar=self.show_progress,
                 normalize_embeddings=True,
             )
             return np.asarray(vectors, dtype=np.float32)
         model = self.model
-        if not isinstance(model, _VllmEmbeddingBackend):
+        if isinstance(model, _VllmEmbeddingBackend):
+            vectors = model.encode(texts, batch_size=effective_batch_size, show_progress=self.show_progress)
+        elif isinstance(model, _VllmMultimodalEmbeddingBackend):
+            vectors = model.encode_texts(texts, batch_size=effective_batch_size, show_progress=self.show_progress)
+        else:
             msg = "vLLM backend is not initialized correctly."
             raise TypeError(msg)
-        vectors = model.encode(texts, batch_size=effective_batch_size)
         if vectors.size != 0:
             self.dim = int(vectors.shape[1])
         return vectors
@@ -328,10 +573,37 @@ class TextEncoder:
             query_prompt_text=self.query_prompt_text,
         )
         model = self.model
-        if not isinstance(model, _VllmEmbeddingBackend):
+        if isinstance(model, _VllmEmbeddingBackend):
+            vectors = model.encode(query_inputs, batch_size=self.encode_batch_size, show_progress=False)
+        elif isinstance(model, _VllmMultimodalEmbeddingBackend):
+            vectors = model.encode_texts(queries, batch_size=self.encode_batch_size, show_progress=False)
+        else:
             msg = "vLLM backend is not initialized correctly."
             raise TypeError(msg)
-        vectors = model.encode(query_inputs, batch_size=self.encode_batch_size)
         if vectors.size != 0:
             self.dim = int(vectors.shape[1])
         return np.atleast_2d(vectors)
+
+    def encode_document_images(self, image_paths: Sequence[str | None], batch_size: int | None = None) -> np.ndarray:
+        """Encode document-side images when the multimodal backend is enabled.
+
+        Args:
+            image_paths: Cached image paths aligned with indexed fragments.
+            batch_size: Optional batch size override.
+
+        Returns:
+            A two-dimensional array of normalized image embeddings aligned with
+            ``image_paths``.
+
+        Raises:
+            RuntimeError: If the active backend is not multimodal.
+        """
+        effective_batch_size = self.encode_batch_size if batch_size is None else batch_size
+        model = self.model
+        if not isinstance(model, _VllmMultimodalEmbeddingBackend):
+            msg = "encode_document_images requires --text-encoder-backend vllm_multimodal."
+            raise TypeError(msg)
+        vectors = model.encode_images(image_paths, batch_size=effective_batch_size, show_progress=self.show_progress)
+        if vectors.size != 0:
+            self.dim = int(vectors.shape[1])
+        return vectors

@@ -68,7 +68,29 @@ def _build_or_load_pipeline(args: argparse.Namespace) -> Pipeline:
         cfg.vllm_gpu_memory_utilization,
     )
     cfg.vllm_tensor_parallel_size = getattr(args, "vllm_tensor_parallel_size", cfg.vllm_tensor_parallel_size)
+    cfg.vllm_cpu_offload_gb = getattr(args, "vllm_cpu_offload_gb", cfg.vllm_cpu_offload_gb)
+    cfg.vllm_kv_cache_memory_bytes = getattr(args, "vllm_kv_cache_memory_bytes", cfg.vllm_kv_cache_memory_bytes)
+    visual_branch = getattr(args, "visual_branch", None)
+    if visual_branch is not None:
+        cfg.visual_branch_enabled = visual_branch
+    cfg.visual_frame_cache_dir = getattr(args, "visual_frame_cache_dir", cfg.visual_frame_cache_dir)
+    cfg.visual_frame_jpeg_quality = getattr(args, "visual_frame_jpeg_quality", cfg.visual_frame_jpeg_quality)
+    cfg.visual_candidate_limit = getattr(args, "visual_candidate_limit", cfg.visual_candidate_limit)
+    cfg.visual_secondary_weight = getattr(args, "visual_secondary_weight", cfg.visual_secondary_weight)
+    cfg.visual_secondary_fill_budget = getattr(args, "visual_secondary_fill_budget", cfg.visual_secondary_fill_budget)
+    memory_retriever = getattr(args, "memory_retriever", None)
+    if memory_retriever is not None:
+        cfg.memory_retriever_enabled = memory_retriever
+    topic_prior = getattr(args, "topic_prior", None)
+    if topic_prior is not None:
+        cfg.topic_prior_enabled = topic_prior
+    ocr_lexical = getattr(args, "ocr_lexical", None)
+    if ocr_lexical is not None:
+        cfg.ocr_lexical_enabled = ocr_lexical
+    cfg.memory_ground_truth_path = getattr(args, "memory_ground_truth", cfg.memory_ground_truth_path)
+    cfg.ocr_results_path = getattr(args, "ocr_results", cfg.ocr_results_path)
     cfg.show_progress = not getattr(args, "no_progress", False)
+    cfg.trace_search_logging = getattr(args, "trace_search", cfg.trace_search_logging)
     cfg.gigaam_model_dir = getattr(args, "gigaam_model_dir", cfg.gigaam_model_dir)
     cfg.parakeet_model_dir = getattr(args, "parakeet_model_dir", cfg.parakeet_model_dir)
     fragment_lexical_hybrid = getattr(args, "fragment_lexical_hybrid", None)
@@ -370,7 +392,42 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
             help="Enable or disable transcript-boundary refinement for top dense hits",
         )
+        subparser.add_argument(
+            "--memory-retriever",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable the train-QA memory retrieval branch",
+        )
+        subparser.add_argument(
+            "--topic-prior",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable the soft topic prior derived from the memory branch",
+        )
+        subparser.add_argument(
+            "--ocr-lexical",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable OCR-only lexical fragment retrieval",
+        )
+        subparser.add_argument(
+            "--memory-ground-truth",
+            type=str,
+            default=defaults.memory_ground_truth_path,
+            help="Optional train QA file for the memory retriever; defaults to corpus_root/train/train_qa.csv",
+        )
+        subparser.add_argument(
+            "--ocr-results",
+            type=str,
+            default=defaults.ocr_results_path,
+            help="Optional OCR parquet for the OCR lexical branch; defaults to dataset/ocr_results.parquet when present",
+        )
         subparser.add_argument("--no-progress", action="store_true", help="Disable tqdm progress bars")
+        subparser.add_argument(
+            "--trace-search",
+            action="store_true",
+            help="Enable detailed per-query search timings for debugging",
+        )
         subparser.add_argument(
             "--allow-model-download",
             action="store_true",
@@ -449,9 +506,12 @@ def build_parser() -> argparse.ArgumentParser:
         )
         subparser.add_argument(
             "--text-encoder-backend",
-            choices=("sentence_transformers", "vllm"),
+            choices=("sentence_transformers", "vllm", "vllm_multimodal"),
             default=defaults.text_encoder_backend,
-            help="Dense embedding runtime backend. Use vllm for larger embedding checkpoints such as Qwen3-Embedding-4B",
+            help=(
+                "Dense embedding runtime backend. Use vllm for larger text checkpoints such as "
+                "Qwen3-Embedding-8B, or vllm_multimodal for Qwen3-VL-Embedding models."
+            ),
         )
         subparser.add_argument(
             "--text-batch-size",
@@ -475,13 +535,61 @@ def build_parser() -> argparse.ArgumentParser:
             "--vllm-gpu-memory-utilization",
             type=float,
             default=defaults.vllm_gpu_memory_utilization,
-            help="GPU memory fraction reserved by vLLM when --text-encoder-backend vllm is used",
+            help="GPU memory fraction reserved by vLLM when a vllm-based text backend is used",
         )
         subparser.add_argument(
             "--vllm-tensor-parallel-size",
             type=int,
             default=defaults.vllm_tensor_parallel_size,
             help="Tensor parallel degree for the vLLM embedding backend",
+        )
+        subparser.add_argument(
+            "--vllm-cpu-offload-gb",
+            type=float,
+            default=defaults.vllm_cpu_offload_gb,
+            help="CPU offload budget for vLLM weights; useful when large models barely fit on the active GPU",
+        )
+        subparser.add_argument(
+            "--vllm-kv-cache-memory-bytes",
+            type=int,
+            default=defaults.vllm_kv_cache_memory_bytes,
+            help="Optional explicit KV/encoder cache budget for vLLM; overrides automatic cache sizing",
+        )
+        subparser.add_argument(
+            "--visual-branch",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable the midpoint-keyframe visual retrieval branch",
+        )
+        subparser.add_argument(
+            "--visual-frame-cache-dir",
+            type=str,
+            default=defaults.visual_frame_cache_dir,
+            help="Shared directory used to cache midpoint keyframes across VL runs",
+        )
+        subparser.add_argument(
+            "--visual-frame-jpeg-quality",
+            type=int,
+            default=defaults.visual_frame_jpeg_quality,
+            help="JPEG quality for cached midpoint keyframes",
+        )
+        subparser.add_argument(
+            "--visual-candidate-limit",
+            type=int,
+            default=defaults.visual_candidate_limit,
+            help="Candidate pool size produced by the visual branch before residual fusion",
+        )
+        subparser.add_argument(
+            "--visual-secondary-weight",
+            type=float,
+            default=defaults.visual_secondary_weight,
+            help="Residual fusion weight assigned to the visual branch",
+        )
+        subparser.add_argument(
+            "--visual-secondary-fill-budget",
+            type=int,
+            default=defaults.visual_secondary_fill_budget,
+            help="Maximum number of visual-only residual hits allowed into the final list",
         )
         subparser.add_argument(
             "--cross-encoder-rerank-model-name",

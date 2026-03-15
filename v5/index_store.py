@@ -243,9 +243,13 @@ def search_fragments(
                 merged[hit.fragment_id] = hit
 
     result = sorted(merged.values(), key=lambda item: item.score, reverse=True)
-    logger.info(
-        "search_fragments: {:.4f}s, {} variants -> {} merged hits", time.perf_counter() - t0, len(query_variants), len(result)
-    )
+    if cfg.trace_search_logging:
+        logger.info(
+            "search_fragments: {:.4f}s, {} variants -> {} merged hits",
+            time.perf_counter() - t0,
+            len(query_variants),
+            len(result),
+        )
     return result
 
 
@@ -297,11 +301,12 @@ def dense_search_fragments(
                 merged[hit.fragment_id] = hit
 
     result = sorted(merged.values(), key=lambda item: item.score, reverse=True)
-    logger.info(
-        "dense_search_fragments: {:.4f}s, {} variants -> {} merged hits, backend={}",
-        time.perf_counter() - t0,
-        len(query_variants),
-        len(result),
-        cfg.retrieval_backend,
-    )
+    if cfg.trace_search_logging:
+        logger.info(
+            "dense_search_fragments: {:.4f}s, {} variants -> {} merged hits, backend={}",
+            time.perf_counter() - t0,
+            len(query_variants),
+            len(result),
+            cfg.retrieval_backend,
+        )
     return result

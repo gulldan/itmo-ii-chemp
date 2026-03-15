@@ -246,6 +246,129 @@ def content_words(text: str, min_len: int = 4) -> set[str]:
     return words - STOP_EN
 
 
+def prepare_transcript_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """Normalize transcript columns and derive reusable segment statistics."""
+    if frame.empty:
+        return pd.DataFrame(columns=["video_stem", "start", "end", "text", "seg_duration", "word_count"])
+
+    prepared = frame.copy()
+    prepared["video_stem"] = prepared["video_stem"].astype(str)
+    prepared["start"] = pd.to_numeric(prepared["start"], errors="coerce").fillna(0.0)
+    prepared["end"] = pd.to_numeric(prepared["end"], errors="coerce").fillna(prepared["start"])
+    prepared["text"] = prepared["text"].fillna("").astype(str).str.strip()
+    prepared = prepared[prepared.text != ""].copy()
+    prepared["seg_duration"] = (prepared["end"] - prepared["start"]).clip(lower=0.0)
+    prepared["word_count"] = prepared["text"].str.split().str.len()
+    return prepared
+
+
+def load_transcript_bundle(bundle_path: Path) -> pd.DataFrame:
+    """Load an organizers-style transcript bundle into a flat DataFrame."""
+    rows: list[dict[str, object]] = []
+    if not bundle_path.exists():
+        return prepare_transcript_frame(pd.DataFrame(columns=["video_stem", "start", "end", "text"]))
+
+    with bundle_path.open("rb") as handle:
+        raw_bundle: dict[str, list[dict[str, object]]] = pickle.load(handle)  # noqa: S301
+
+    for media_key, segments in raw_bundle.items():
+        match = re.search(r"([0-9a-f]{8})", media_key)
+        video_stem = f"video_{match.group(1)}" if match else stem(str(media_key))
+        for segment in segments:
+            rows.append(
+                {
+                    "video_stem": video_stem,
+                    "start": segment.get("start", 0.0),
+                    "end": segment.get("end", 0.0),
+                    "text": segment.get("text", ""),
+                }
+            )
+
+    return prepare_transcript_frame(pd.DataFrame(rows))
+
+
+def build_text_by_video(frame: pd.DataFrame) -> dict[str, str]:
+    """Concatenate transcript text per video for lexical-overlap probes."""
+    return {str(video_stem): " ".join(group.text.tolist()).lower() for video_stem, group in frame.groupby("video_stem")}
+
+
+def build_per_video_stats(frame: pd.DataFrame, prefix: str) -> pd.DataFrame:
+    """Aggregate transcript statistics per video."""
+    if frame.empty:
+        return pd.DataFrame(
+            columns=[
+                f"{prefix}_segments",
+                f"{prefix}_total_words",
+                f"{prefix}_total_chars",
+                f"{prefix}_avg_seg_dur",
+            ]
+        )
+
+    stats = frame.groupby("video_stem").agg(
+        segments=("text", "count"),
+        total_words=("word_count", "sum"),
+        total_chars=("text", lambda values: values.str.len().sum()),
+        avg_seg_dur=("seg_duration", "mean"),
+    )
+    stats.columns = [f"{prefix}_{column}" for column in stats.columns]
+    return stats
+
+
+def compute_question_overlap_by_topic(transcript_text: dict[str, str], queries: pd.DataFrame) -> pd.DataFrame:
+    """Compute question-to-transcript lexical overlap for one ASR source."""
+    overlap_rows: list[dict[str, object]] = []
+    for _, row in queries.iterrows():
+        query_words = content_words(row.question_en)
+        if not query_words:
+            overlap_rows.append({"topic": row.topic, "question_id": row.question_id, "overlap": 0.0})
+            continue
+        video_text = transcript_text.get(str(row.video_stem), "")
+        hits = sum(1 for word in query_words if word in video_text)
+        overlap_rows.append(
+            {
+                "topic": row.topic,
+                "question_id": row.question_id,
+                "overlap": hits / len(query_words),
+            }
+        )
+    return pd.DataFrame(overlap_rows)
+
+
+def compute_alignment_by_fragment(frame: pd.DataFrame, gt: pd.DataFrame) -> pd.DataFrame:
+    """Measure how much transcript content falls inside each GT fragment."""
+    grouped = {str(video_stem): group for video_stem, group in frame.groupby("video_stem")}
+    alignment_rows: list[dict[str, object]] = []
+    for _, row in gt.iterrows():
+        video_segments = grouped.get(str(row.video_stem))
+        if video_segments is None or video_segments.empty:
+            alignment_rows.append({"topic": row.topic, "duration": row.duration, "words": 0, "segments": 0})
+            continue
+        overlap_mask = (video_segments.end > row.start) & (video_segments.start < row.end)
+        overlapping = video_segments.loc[overlap_mask]
+        alignment_rows.append(
+            {
+                "topic": row.topic,
+                "duration": row.duration,
+                "words": int(overlapping.word_count.sum()),
+                "segments": int(len(overlapping)),
+            }
+        )
+    return pd.DataFrame(alignment_rows)
+
+
+def summarize_alignment(alignment: pd.DataFrame) -> pd.DataFrame:
+    """Aggregate GT-alignment statistics by topic."""
+    summary = alignment.groupby("topic").agg(
+        mean_words=("words", "mean"),
+        mean_segments=("segments", "mean"),
+        zero_share=("words", lambda values: (values == 0).mean() * 100),
+        total_words=("words", "sum"),
+        total_duration=("duration", "sum"),
+    )
+    summary["words_per_min"] = summary["total_words"] / summary["total_duration"].clip(lower=1.0) * 60
+    return summary.drop(columns=["total_words", "total_duration"])
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  LOAD DATA
 # ══════════════════════════════════════════════════════════════════════════════
@@ -258,28 +381,14 @@ ocr = pd.read_parquet(
     columns=["video_id", "start_ms", "end_ms", "text"],
 )
 
-# Load Whisper Tiny transcripts (official, provided by organizers)
-with open(DATA / "transcripts.pkl", "rb") as _f:
-    _raw_whisper: dict[str, list[dict[str, object]]] = pickle.load(_f)  # noqa: S301
-
-whisper_rows: list[dict[str, object]] = []
-for _audio_key, _segs in _raw_whisper.items():
-    _m = re.search(r"([0-9a-f]{8})", _audio_key)
-    _vstem = f"video_{_m.group(1)}" if _m else _audio_key
-    for _seg in _segs:
-        whisper_rows.append(
-            {
-                "video_stem": _vstem,
-                "start": _seg["start"],
-                "end": _seg["end"],
-                "text": _seg["text"],
-            }
-        )
-whisper = pd.DataFrame(whisper_rows)
-del _raw_whisper, whisper_rows
+asr["video_stem"] = asr.video_file.apply(stem)
+asr = prepare_transcript_frame(asr)
+whisper = load_transcript_bundle(DATA / "transcripts.pkl")
+whisper_large_path = ROOT / "dataset" / "transcripts_large.pkl"
+whisper_large = load_transcript_bundle(whisper_large_path)
+has_whisper_large = not whisper_large.empty
 
 train["video_stem"] = train.video_file.apply(stem)
-asr["video_stem"] = asr.video_file.apply(stem)
 train["duration"] = train["end"] - train["start"]
 
 train_q = train.drop_duplicates("question_id").copy()
@@ -302,7 +411,7 @@ note(
     f"| Видео (train) | {train.video_file.nunique()} |\n"
     f"| Test запросов | {len(test)} |\n"
     f"| ASR сегментов | {len(asr)} |\n"
-    f"| OCR записей | {len(ocr)} |\n"
+    f"| OCR записей | {len(ocr)} |\n" + (f"| WhisperX Large сегментов | {len(whisper_large)} |\n" if has_whisper_large else "")
 )
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2295,6 +2404,401 @@ note(
     + "\n**Вывод**: для топиков с низкой плотностью (мало речи в GT интервале) "
     "ASR даёт мало текста для retrieval — нужны альтернативные сигналы (OCR, visual).\n"
 )
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  35-38. WHISPERX LARGE ANALYSIS
+# ══════════════════════════════════════════════════════════════════════════════
+if has_whisper_large:
+    whisper_tiny_text = build_text_by_video(whisper)
+    whisper_large_text = build_text_by_video(whisper_large)
+
+    # ── 35. Corpus-scale comparison ──────────────────────────────────────────
+    section("35. WhisperX Large vs Whisper Tiny / Parakeet: корпусные различия")
+
+    print("Comparing WhisperX Large against existing ASR bundles …")
+
+    wt_per_video = build_per_video_stats(whisper, "wt")
+    wl_per_video = build_per_video_stats(whisper_large, "wl")
+    p_per_video = build_per_video_stats(asr, "p")
+
+    comp_large = wt_per_video.join(wl_per_video, how="outer").join(p_per_video, how="outer")
+    comp_large["topic"] = comp_large.index.map(video_to_topic)
+    comp_large_valid = comp_large[comp_large.topic.notna()].copy()
+
+    fig, axes = plt.subplots(2, 2, figsize=(15, 11))
+
+    ax = axes[0, 0]
+    scatter_tiny_large = comp_large_valid.dropna(subset=["wt_total_words", "wl_total_words"])
+    ax.scatter(
+        scatter_tiny_large.wt_total_words,
+        scatter_tiny_large.wl_total_words,
+        alpha=0.45,
+        c="#2980b9",
+        s=22,
+    )
+    max_tiny_large = float(scatter_tiny_large[["wt_total_words", "wl_total_words"]].max().max())
+    ax.plot([0, max_tiny_large], [0, max_tiny_large], "r--", alpha=0.5, label="y=x")
+    ax.set_xlabel("Whisper Tiny words/video")
+    ax.set_ylabel("WhisperX Large words/video")
+    ax.set_title("Text volume per video: Tiny vs Large")
+    ax.legend()
+
+    ax = axes[0, 1]
+    scatter_parakeet_large = comp_large_valid.dropna(subset=["p_total_words", "wl_total_words"])
+    ax.scatter(
+        scatter_parakeet_large.p_total_words,
+        scatter_parakeet_large.wl_total_words,
+        alpha=0.45,
+        c="#16a085",
+        s=22,
+    )
+    max_parakeet_large = float(scatter_parakeet_large[["p_total_words", "wl_total_words"]].max().max())
+    ax.plot([0, max_parakeet_large], [0, max_parakeet_large], "r--", alpha=0.5, label="y=x")
+    ax.set_xlabel("Parakeet words/video")
+    ax.set_ylabel("WhisperX Large words/video")
+    ax.set_title("Text volume per video: Parakeet vs Large")
+    ax.legend()
+
+    ax = axes[1, 0]
+    ax.hist(
+        comp_large_valid.wt_avg_seg_dur.dropna().clip(upper=20),
+        bins=40,
+        alpha=0.55,
+        color="#3498db",
+        label="Whisper Tiny",
+        edgecolor="white",
+    )
+    ax.hist(
+        comp_large_valid.wl_avg_seg_dur.dropna().clip(upper=40),
+        bins=40,
+        alpha=0.55,
+        color="#2ecc71",
+        label="WhisperX Large",
+        edgecolor="white",
+    )
+    ax.hist(
+        comp_large_valid.p_avg_seg_dur.dropna().clip(upper=60),
+        bins=40,
+        alpha=0.45,
+        color="#e74c3c",
+        label="Parakeet",
+        edgecolor="white",
+    )
+    ax.set_xlabel("Average segment duration per video (s)")
+    ax.set_title("Segment granularity across ASR sources")
+    ax.legend()
+
+    ax = axes[1, 1]
+    topic_wt_words = comp_large_valid.groupby("topic").wt_total_words.mean()
+    topic_wl_words = comp_large_valid.groupby("topic").wl_total_words.mean()
+    topic_p_words = comp_large_valid.groupby("topic").p_total_words.mean()
+    topic_order = topic_wl_words.sort_values().index.tolist()
+    y = np.arange(len(topic_order))
+    ax.barh(
+        y - 0.25,
+        [topic_wt_words.get(topic, 0.0) for topic in topic_order],
+        height=0.25,
+        color="#3498db",
+        label="Whisper Tiny",
+    )
+    ax.barh(
+        y,
+        [topic_wl_words.get(topic, 0.0) for topic in topic_order],
+        height=0.25,
+        color="#2ecc71",
+        label="WhisperX Large",
+    )
+    ax.barh(
+        y + 0.25,
+        [topic_p_words.get(topic, 0.0) for topic in topic_order],
+        height=0.25,
+        color="#e74c3c",
+        label="Parakeet",
+    )
+    ax.set_yticks(y)
+    ax.set_yticklabels(topic_order, fontsize=8)
+    ax.set_xlabel("Average words / video")
+    ax.set_title("ASR text volume by topic")
+    ax.legend(loc="lower right")
+
+    fig.tight_layout()
+    save(fig, "32_whisperx_large_vs_existing")
+
+    wt_total_words = int(whisper.word_count.sum())
+    wl_total_words = int(whisper_large.word_count.sum())
+    p_total_words = int(asr.word_count.sum())
+    note(
+        f"| Метрика | Whisper Tiny | WhisperX Large | Parakeet |\n"
+        f"|---|---|---|---|\n"
+        f"| Всего сегментов | {len(whisper):,} | {len(whisper_large):,} | {len(asr):,} |\n"
+        f"| Всего слов | {wt_total_words:,} | {wl_total_words:,} | {p_total_words:,} |\n"
+        "| Видео покрыто | "
+        f"{whisper.video_stem.nunique()} | {whisper_large.video_stem.nunique()} | {asr.video_stem.nunique()} |\n"
+        "| Ср. длина сегмента | "
+        f"{whisper.seg_duration.mean():.1f}s | {whisper_large.seg_duration.mean():.1f}s | {asr.seg_duration.mean():.1f}s |\n"
+        "| Ср. слов/сегмент | "
+        f"{whisper.word_count.mean():.1f} | {whisper_large.word_count.mean():.1f} | {asr.word_count.mean():.1f} |\n\n"
+        f"**Относительно Whisper Tiny**: WhisperX Large даёт **{wl_total_words / max(wt_total_words, 1):.2f}x** текста. "
+        f"**Относительно Parakeet**: **{wl_total_words / max(p_total_words, 1):.2f}x** текста. "
+        "По сравнению с графиками `28–31` это уже не просто смена сегментации, "
+        "а замена ASR-источника на более насыщенный текстом корпус.\n"
+    )
+
+    # ── 36. Lexical overlap proxy ────────────────────────────────────────────
+    section("36. WhisperX Large: lexical overlap с вопросами")
+
+    overlap_wt_large = compute_question_overlap_by_topic(whisper_tiny_text, train_q)
+    overlap_wl_large = compute_question_overlap_by_topic(whisper_large_text, train_q)
+    overlap_p_large = compute_question_overlap_by_topic(asr_by_video, train_q)
+
+    topic_overlap_wt = overlap_wt_large.groupby("topic").overlap.mean() * 100
+    topic_overlap_wl = overlap_wl_large.groupby("topic").overlap.mean() * 100
+    topic_overlap_p = overlap_p_large.groupby("topic").overlap.mean() * 100
+    overlap_order = topic_overlap_wl.sort_values().index.tolist()
+
+    fig, ax = plt.subplots(figsize=(14, 10))
+    y = np.arange(len(overlap_order))
+    ax.barh(
+        y - 0.25,
+        [topic_overlap_wt.get(topic, 0.0) for topic in overlap_order],
+        height=0.25,
+        color="#3498db",
+        label="Whisper Tiny",
+    )
+    ax.barh(
+        y,
+        [topic_overlap_wl.get(topic, 0.0) for topic in overlap_order],
+        height=0.25,
+        color="#2ecc71",
+        label="WhisperX Large",
+    )
+    ax.barh(
+        y + 0.25,
+        [topic_overlap_p.get(topic, 0.0) for topic in overlap_order],
+        height=0.25,
+        color="#e74c3c",
+        label="Parakeet",
+    )
+    ax.set_yticks(y)
+    ax.set_yticklabels(overlap_order, fontsize=8)
+    ax.set_xlabel("Mean question → transcript overlap (%)")
+    ax.set_title("WhisperX Large vs existing ASR: lexical overlap proxy")
+    ax.legend(loc="lower right")
+    fig.tight_layout()
+    save(fig, "33_whisperx_large_overlap")
+
+    delta_large_vs_tiny = (topic_overlap_wl - topic_overlap_wt).sort_values(ascending=False)
+    delta_large_vs_parakeet = (topic_overlap_wl - topic_overlap_p).sort_values(ascending=False)
+    zero_share_tiny = (overlap_wt_large.overlap == 0).mean() * 100
+    zero_share_large = (overlap_wl_large.overlap == 0).mean() * 100
+    zero_share_parakeet = (overlap_p_large.overlap == 0).mean() * 100
+
+    note(
+        f"- Доля вопросов с **нулевым lexical overlap**: Whisper Tiny={zero_share_tiny:.1f}%, "
+        f"WhisperX Large={zero_share_large:.1f}%, Parakeet={zero_share_parakeet:.1f}%\n\n"
+        "**Топики, где WhisperX Large сильнее Whisper Tiny:**\n"
+        + "".join(f"- `{topic}`: +{value:.1f} пп\n" for topic, value in delta_large_vs_tiny.head(5).items())
+        + "\n**Топики, где WhisperX Large сильнее Parakeet:**\n"
+        + "".join(f"- `{topic}`: +{value:.1f} пп\n" for topic, value in delta_large_vs_parakeet.head(5).items())
+        + "\n**Топики, где WhisperX Large проигрывает Parakeet:**\n"
+        + "".join(f"- `{topic}`: {value:.1f} пп\n" for topic, value in delta_large_vs_parakeet.tail(5).items())
+        + "\n**Интерпретация**: это тот же proxy, что и на картинке `29`, "
+        "но теперь видно, где большой Whisper реально закрывает лексику вопроса, "
+        "а где выигрыша нет и качество retrieval будет упираться не в ASR, а в windowing / rerank / визуальные сигналы.\n"
+    )
+
+    # ── 37. GT alignment ─────────────────────────────────────────────────────
+    section("37. WhisperX Large: плотность текста внутри GT фрагментов")
+
+    align_wt = compute_alignment_by_fragment(whisper, train)
+    align_wl = compute_alignment_by_fragment(whisper_large, train)
+    align_p = compute_alignment_by_fragment(asr, train)
+
+    topic_align_wt = summarize_alignment(align_wt)
+    topic_align_wl = summarize_alignment(align_wl)
+    topic_align_p = summarize_alignment(align_p)
+    align_order = topic_align_wl.words_per_min.sort_values().index.tolist()
+
+    fig, axes = plt.subplots(2, 2, figsize=(16, 12))
+
+    ax = axes[0, 0]
+    y = np.arange(len(align_order))
+    ax.barh(
+        y - 0.25,
+        [topic_align_wt.words_per_min.get(topic, 0.0) for topic in align_order],
+        height=0.25,
+        color="#3498db",
+        label="Whisper Tiny",
+    )
+    ax.barh(
+        y,
+        [topic_align_wl.words_per_min.get(topic, 0.0) for topic in align_order],
+        height=0.25,
+        color="#2ecc71",
+        label="WhisperX Large",
+    )
+    ax.barh(
+        y + 0.25,
+        [topic_align_p.words_per_min.get(topic, 0.0) for topic in align_order],
+        height=0.25,
+        color="#e74c3c",
+        label="Parakeet",
+    )
+    ax.set_yticks(y)
+    ax.set_yticklabels(align_order, fontsize=8)
+    ax.set_xlabel("Words / minute inside GT fragments")
+    ax.set_title("Transcript density within GT")
+    ax.legend(loc="lower right")
+
+    ax = axes[0, 1]
+    delta_density_tiny = (topic_align_wl.words_per_min - topic_align_wt.words_per_min).sort_values()
+    delta_density_tiny.plot.barh(
+        ax=ax,
+        color=["#e74c3c" if value < 0 else "#2ecc71" for value in delta_density_tiny.to_numpy()],
+    )
+    ax.axvline(0, color="black", ls="--", alpha=0.5)
+    ax.set_xlabel("WhisperX Large - Whisper Tiny (words/min)")
+    ax.set_title("GT density delta vs Whisper Tiny")
+
+    ax = axes[1, 0]
+    ax.barh(
+        y - 0.25,
+        [topic_align_wt.zero_share.get(topic, 0.0) for topic in align_order],
+        height=0.25,
+        color="#3498db",
+        label="Whisper Tiny",
+    )
+    ax.barh(
+        y,
+        [topic_align_wl.zero_share.get(topic, 0.0) for topic in align_order],
+        height=0.25,
+        color="#2ecc71",
+        label="WhisperX Large",
+    )
+    ax.barh(
+        y + 0.25,
+        [topic_align_p.zero_share.get(topic, 0.0) for topic in align_order],
+        height=0.25,
+        color="#e74c3c",
+        label="Parakeet",
+    )
+    ax.set_yticks(y)
+    ax.set_yticklabels(align_order, fontsize=8)
+    ax.set_xlabel("GT fragments with zero transcript words (%)")
+    ax.set_title("Silence / miss rate inside GT")
+
+    ax = axes[1, 1]
+    ax.barh(
+        y - 0.25,
+        [topic_align_wt.mean_segments.get(topic, 0.0) for topic in align_order],
+        height=0.25,
+        color="#3498db",
+        label="Whisper Tiny",
+    )
+    ax.barh(
+        y,
+        [topic_align_wl.mean_segments.get(topic, 0.0) for topic in align_order],
+        height=0.25,
+        color="#2ecc71",
+        label="WhisperX Large",
+    )
+    ax.barh(
+        y + 0.25,
+        [topic_align_p.mean_segments.get(topic, 0.0) for topic in align_order],
+        height=0.25,
+        color="#e74c3c",
+        label="Parakeet",
+    )
+    ax.set_yticks(y)
+    ax.set_yticklabels(align_order, fontsize=8)
+    ax.set_xlabel("Mean overlapping ASR segments per GT fragment")
+    ax.set_title("Fragmentation inside GT")
+
+    fig.tight_layout()
+    save(fig, "34_whisperx_large_alignment")
+
+    delta_density_parakeet = (topic_align_wl.words_per_min - topic_align_p.words_per_min).sort_values(ascending=False)
+    note(
+        f"- Среднее слов в GT фрагменте: Whisper Tiny={align_wt.words.mean():.1f}, "
+        f"WhisperX Large={align_wl.words.mean():.1f}, Parakeet={align_p.words.mean():.1f}\n"
+        f"- Средняя доля GT без слов: Whisper Tiny={align_wt.words.eq(0).mean() * 100:.1f}%, "
+        f"WhisperX Large={align_wl.words.eq(0).mean() * 100:.1f}%, "
+        f"Parakeet={align_p.words.eq(0).mean() * 100:.1f}%\n\n"
+        "**Наибольший выигрыш WhisperX Large по плотности против Whisper Tiny:**\n"
+        + "".join(
+            f"- `{topic}`: +{value:.0f} words/min\n"
+            for topic, value in delta_density_tiny.sort_values(ascending=False).head(5).items()
+        )
+        + "\n**Наибольший выигрыш WhisperX Large по плотности против Parakeet:**\n"
+        + "".join(f"- `{topic}`: +{value:.0f} words/min\n" for topic, value in delta_density_parakeet.head(5).items())
+        + "\n**Вывод**: график `31` раньше показывал, сколько слов даёт Whisper Tiny внутри GT. "
+        "Теперь видно, меняет ли WhisperX Large сам retrieval ceiling: если растёт `words/min` и падает `zero_share`, "
+        "улучшение ASR реально увеличивает шанс попасть в релевантный фрагмент, а не просто раздувает общий объём текста.\n"
+    )
+
+    # ── 38. Language composition ─────────────────────────────────────────────
+    section("38. WhisperX Large: языковой сдвиг относительно Whisper Tiny")
+
+    tiny_lang_rows: list[dict[str, object]] = []
+    for video_stem, group in whisper.groupby("video_stem"):
+        fractions = lang_fracs(" ".join(group.text.tolist()))
+        tiny_lang_rows.append({"video_stem": str(video_stem), "topic": video_to_topic.get(str(video_stem)), **fractions})
+
+    large_lang_rows: list[dict[str, object]] = []
+    for video_stem, group in whisper_large.groupby("video_stem"):
+        fractions = lang_fracs(" ".join(group.text.tolist()))
+        large_lang_rows.append({"video_stem": str(video_stem), "topic": video_to_topic.get(str(video_stem)), **fractions})
+
+    tiny_lang = pd.DataFrame(tiny_lang_rows)
+    large_lang = pd.DataFrame(large_lang_rows)
+    tiny_topic_lang = tiny_lang.groupby("topic")[["en%", "ru%", "ar%", "cn%"]].mean()
+    large_topic_lang = large_lang.groupby("topic")[["en%", "ru%", "ar%", "cn%"]].mean()
+    non_en_tiny = tiny_topic_lang[["ru%", "ar%", "cn%"]].sum(axis=1)
+    non_en_large = large_topic_lang[["ru%", "ar%", "cn%"]].sum(axis=1)
+    lang_delta = (non_en_large - non_en_tiny).dropna().sort_values()
+    lang_topics = lang_delta[lang_delta.abs() > 1].index.tolist()
+    if not lang_topics:
+        lang_topics = lang_delta.abs().sort_values(ascending=False).head(10).index.tolist()
+
+    fig, axes = plt.subplots(1, 2, figsize=(15, max(5, len(lang_topics) * 0.45)))
+
+    ax = axes[0]
+    large_topic_lang.loc[lang_topics][["en%", "ru%", "ar%", "cn%"]].plot.barh(
+        stacked=True,
+        ax=ax,
+        colormap="Set2",
+    )
+    ax.set_xlabel("Language fraction (%)")
+    ax.set_title("WhisperX Large language composition")
+    ax.legend(loc="lower right")
+
+    ax = axes[1]
+    lang_delta.loc[lang_topics].plot.barh(
+        ax=ax,
+        color=["#e74c3c" if value < 0 else "#2ecc71" for value in lang_delta.loc[lang_topics].to_numpy()],
+    )
+    ax.axvline(0, color="black", ls="--", alpha=0.5)
+    ax.set_xlabel("Non-English share delta vs Whisper Tiny (pp)")
+    ax.set_title("Where WhisperX Large shifts language balance")
+
+    fig.tight_layout()
+    save(fig, "35_whisperx_large_language")
+
+    note(
+        "**Топики с крупнейшим non-English сдвигом в WhisperX Large:**\n"
+        + "".join(f"- `{topic}`: {value:+.1f} пп\n" for topic, value in lang_delta.sort_values(ascending=False).head(5).items())
+        + "\n**Топики, где non-English доля снижается:**\n"
+        + "".join(f"- `{topic}`: {value:+.1f} пп\n" for topic, value in lang_delta.head(5).items())
+        + "\n**Интерпретация**: если Large вытаскивает больше RU/AR/CN символов в multilingual топиках, "
+        "значит он меньше англифицирует речь и лучше сохраняет исходный язык. Для retrieval это двояко: "
+        "растёт верность ASR, но усиливается потребность в multilingual dense encoder и cross-lingual query matching.\n"
+    )
+else:
+    section("35. WhisperX Large анализ")
+    note(
+        "`dataset/transcripts_large.pkl` не найден, поэтому расширенный блок `WhisperX Large` пропущен. "
+        "Сначала запустите `uv run python run_whisperx_large_asr.py`, затем пересоберите EDA.\n"
+    )
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  SAVE REPORT

@@ -12,15 +12,27 @@ from loguru import logger
 from qdrant_client import QdrantClient
 from tqdm.auto import tqdm
 
-from v5.config import Config
-from v5.contracts import FragmentRecord, SceneRecord, SearchHit, load_corpus
+from v5.auxiliary_retrieval import (
+    MemoryArtifacts,
+    OcrArtifacts,
+    build_memory_artifacts,
+    build_ocr_artifacts,
+    discover_memory_ground_truth_path,
+    discover_ocr_results_path,
+    prepare_memory_artifacts_runtime,
+    prepare_ocr_artifacts_runtime,
+)
+from v5.config import Config, resolve_visual_frame_cache_dir
+from v5.contracts import FragmentRecord, SceneRecord, SearchHit, canonical_video_file, load_corpus
 from v5.fragment_builder import FragmentBuilder
 from v5.index_store import build_index
+from v5.keyframes import extract_fragment_keyframes
 from v5.persistence import load_index, save_index
 from v5.reranker import QwenReranker
 from v5.search_runtime import SearchArtifacts, SearchService
 from v5.sparse import SparseBM25, char_trigram_tokenizer, word_tokenizer
 from v5.text_encoder import TextEncoder
+from v5.topic_router import TopicRouterArtifacts, build_topic_router_artifacts
 from v5.transcript_source import TranscriptProvider
 
 
@@ -33,6 +45,7 @@ class Pipeline:
         self.fragments: list[FragmentRecord] = []
         self.scene_text_vectors: np.ndarray = np.array([], dtype=np.float32)
         self.fragment_text_vectors: np.ndarray = np.array([], dtype=np.float32)
+        self.fragment_visual_vectors: np.ndarray = np.array([], dtype=np.float32)
         self.scene_word_bm25: SparseBM25 | None = None
         self.scene_char_bm25: SparseBM25 | None = None
         self.word_bm25: SparseBM25 | None = None
@@ -40,9 +53,13 @@ class Pipeline:
         self.qdrant: QdrantClient | None = None
         self.text_encoder: TextEncoder | None = None
         self.reranker: QwenReranker | None = None
+        self.memory_artifacts: MemoryArtifacts | None = None
+        self.topic_router_artifacts: TopicRouterArtifacts | None = None
+        self.ocr_artifacts: OcrArtifacts | None = None
         self._scene_index_by_id: dict[str, int] = {}
         self._fragment_index_by_id: dict[str, int] = {}
         self._fragment_indexes_by_scene_id: dict[str, list[int]] = {}
+        self._fragment_indexes_by_video_id: dict[str, list[int]] = {}
 
         self.transcript_provider = TranscriptProvider(self.cfg)
         self.fragment_builder = FragmentBuilder(self.cfg)
@@ -69,11 +86,16 @@ class Pipeline:
             pipe.fragments,
             pipe.scene_text_vectors,
             pipe.fragment_text_vectors,
+            pipe.fragment_visual_vectors,
             pipe.word_bm25,
             pipe.char_bm25,
+            pipe.memory_artifacts,
+            pipe.topic_router_artifacts,
+            pipe.ocr_artifacts,
         ) = load_index(path)
         pipe._rebuild_state()
         pipe._ensure_sparse_indices()
+        pipe._ensure_auxiliary_artifacts_runtime()
         logger.info("rebuild_state: {:.4f}s ({} fragments)", time.perf_counter() - t0, len(pipe.fragments))
 
         if pipe.cfg.retrieval_backend == "qdrant_hybrid":
@@ -92,9 +114,12 @@ class Pipeline:
         self._scene_index_by_id = {scene.scene_id: index for index, scene in enumerate(self.scenes)}
         self._fragment_index_by_id = {fragment.fragment_id: index for index, fragment in enumerate(self.fragments)}
         grouped: dict[str, list[int]] = {}
+        grouped_by_video: dict[str, list[int]] = {}
         for index, fragment in enumerate(self.fragments):
             grouped.setdefault(fragment.scene_id, []).append(index)
+            grouped_by_video.setdefault(canonical_video_file(fragment.video_file), []).append(index)
         self._fragment_indexes_by_scene_id = grouped
+        self._fragment_indexes_by_video_id = grouped_by_video
 
     def _qdrant_client(self) -> QdrantClient:
         """Create the local Qdrant client configured for this pipeline."""
@@ -198,9 +223,14 @@ class Pipeline:
                 fragments=self.fragments,
                 scene_text_vectors=self.scene_text_vectors,
                 fragment_text_vectors=self.fragment_text_vectors,
+                fragment_visual_vectors=self.fragment_visual_vectors,
+                memory_artifacts=self.memory_artifacts,
+                topic_router_artifacts=self.topic_router_artifacts,
+                ocr_artifacts=self.ocr_artifacts,
                 scene_index_by_id=self._scene_index_by_id,
                 fragment_index_by_id=self._fragment_index_by_id,
                 fragment_indexes_by_scene_id=self._fragment_indexes_by_scene_id,
+                fragment_indexes_by_video_id=self._fragment_indexes_by_video_id,
             ),
         )
 
@@ -218,6 +248,9 @@ class Pipeline:
                 text_device=self.cfg.text_device,
                 vllm_gpu_memory_utilization=self.cfg.vllm_gpu_memory_utilization,
                 vllm_tensor_parallel_size=self.cfg.vllm_tensor_parallel_size,
+                vllm_cpu_offload_gb=self.cfg.vllm_cpu_offload_gb,
+                vllm_kv_cache_memory_bytes=self.cfg.vllm_kv_cache_memory_bytes,
+                show_progress=self.cfg.show_progress,
             )
 
     def _ensure_reranker(self, *, force: bool = False) -> None:
@@ -239,6 +272,7 @@ class Pipeline:
         self._ensure_text_encoder()
         self._ensure_reranker()
         self._ensure_scene_vectors()
+        self._ensure_auxiliary_artifacts()
 
     def _should_encode_scene_vectors(self) -> bool:
         """Return ``True`` when dense scene embeddings are required by the runtime."""
@@ -278,6 +312,70 @@ class Pipeline:
             self.scene_char_bm25.fit(scene_texts)
         else:
             self.scene_char_bm25.prepare_runtime(scene_texts)
+
+    def _ensure_auxiliary_artifacts_runtime(self) -> None:
+        """Restore transient BM25 runtime state for optional auxiliary branches."""
+        if self.memory_artifacts is not None:
+            prepare_memory_artifacts_runtime(self.memory_artifacts)
+        if self.ocr_artifacts is not None:
+            prepare_ocr_artifacts_runtime(self.ocr_artifacts)
+
+    def _ensure_auxiliary_artifacts(self) -> None:
+        """Build optional memory/OCR branches lazily when enabled by config."""
+        rebuilt = False
+        shared_ground_truth_path = discover_memory_ground_truth_path(self.cfg.corpus_root, self.cfg.memory_ground_truth_path)
+        if self.cfg.memory_retriever_enabled and self.memory_artifacts is None:
+            memory_path = shared_ground_truth_path
+            if self.cfg.memory_ground_truth_path and memory_path is None:
+                msg = f"Memory ground truth file does not exist: {self.cfg.memory_ground_truth_path}"
+                raise FileNotFoundError(msg)
+            if memory_path is not None:
+                self._ensure_text_encoder()
+                if self.text_encoder is None:
+                    msg = "Failed to initialize text encoder for memory retriever."
+                    raise RuntimeError(msg)
+                t0 = time.perf_counter()
+                self.memory_artifacts = build_memory_artifacts(
+                    memory_path,
+                    self.text_encoder,
+                    show_progress=self.cfg.show_progress,
+                )
+                logger.info("memory branch build: {:.2f}s", time.perf_counter() - t0)
+                rebuilt = self.memory_artifacts is not None or rebuilt
+            else:
+                logger.warning("memory retriever enabled but no train QA file was found; branch is skipped")
+
+        if self.cfg.topic_prior_enabled and self.topic_router_artifacts is None:
+            if self.cfg.memory_ground_truth_path and shared_ground_truth_path is None:
+                msg = f"Topic-router train file does not exist: {self.cfg.memory_ground_truth_path}"
+                raise FileNotFoundError(msg)
+            if shared_ground_truth_path is not None:
+                t0 = time.perf_counter()
+                self.topic_router_artifacts = build_topic_router_artifacts(shared_ground_truth_path)
+                logger.info("topic router build: {:.2f}s", time.perf_counter() - t0)
+                rebuilt = self.topic_router_artifacts is not None or rebuilt
+            else:
+                logger.warning("topic prior enabled but no train QA file was found; topic router is skipped")
+
+        if self.cfg.ocr_lexical_enabled and self.ocr_artifacts is None:
+            ocr_path = discover_ocr_results_path(self.cfg.corpus_root, self.cfg.ocr_results_path)
+            if self.cfg.ocr_results_path and ocr_path is None:
+                msg = f"OCR results file does not exist: {self.cfg.ocr_results_path}"
+                raise FileNotFoundError(msg)
+            if ocr_path is not None:
+                t0 = time.perf_counter()
+                self.ocr_artifacts = build_ocr_artifacts(
+                    ocr_path,
+                    self.fragments,
+                    show_progress=self.cfg.show_progress,
+                )
+                logger.info("ocr lexical branch build: {:.2f}s", time.perf_counter() - t0)
+                rebuilt = self.ocr_artifacts is not None or rebuilt
+            else:
+                logger.warning("ocr lexical branch enabled but no OCR results parquet was found; branch is skipped")
+
+        if rebuilt:
+            self._refresh_search_service()
 
     def run(self) -> None:
         """Index the full corpus described by the config.
@@ -335,6 +433,17 @@ class Pipeline:
             asset_progress.set_postfix_str(f"entries={n_entries} frags={n_frags}")
             if built is None:
                 continue
+            if self.cfg.visual_branch_enabled and asset.video_path:
+                cache_dir = resolve_visual_frame_cache_dir(self.cfg.visual_frame_cache_dir)
+                keyframe_paths = extract_fragment_keyframes(
+                    asset.video_path,
+                    built.fragments,
+                    cache_dir=cache_dir,
+                    jpeg_quality=self.cfg.visual_frame_jpeg_quality,
+                )
+                for fragment, keyframe_path in zip(built.fragments, keyframe_paths, strict=False):
+                    if keyframe_path:
+                        fragment.keyframe_paths = [keyframe_path]
             all_scenes.append(built.scene)
             all_fragments.extend(built.fragments)
         asset_progress.close()
@@ -387,6 +496,24 @@ class Pipeline:
                 self.cfg.retrieval_backend,
             )
 
+        if self.cfg.visual_branch_enabled:
+            if self.cfg.text_encoder_backend != "vllm_multimodal":
+                msg = "visual_branch_enabled requires --text-encoder-backend vllm_multimodal."
+                raise RuntimeError(msg)
+            image_paths = [fragment.keyframe_paths[0] if fragment.keyframe_paths else None for fragment in self.fragments]
+            cache_dir = resolve_visual_frame_cache_dir(self.cfg.visual_frame_cache_dir)
+            t0 = time.perf_counter()
+            self.fragment_visual_vectors = self.text_encoder.encode_document_images(image_paths)
+            logger.info(
+                "visual encoding: {} fragments in {:.2f}s (cache_dir={})",
+                len(image_paths),
+                time.perf_counter() - t0,
+                cache_dir,
+            )
+        else:
+            self.fragment_visual_vectors = np.array([], dtype=np.float32)
+            logger.info("visual encoding skipped: visual_branch_enabled={}", self.cfg.visual_branch_enabled)
+
         t0 = time.perf_counter()
         self.word_bm25 = SparseBM25(word_tokenizer)
         self.word_bm25.fit(fragment_texts)
@@ -413,6 +540,7 @@ class Pipeline:
             self.qdrant = None
             logger.info("qdrant index build skipped: backend={}", self.cfg.retrieval_backend)
 
+        self._ensure_auxiliary_artifacts()
         self._refresh_search_service()
 
         logger.info("PIPELINE TOTAL: {:.2f}s", time.perf_counter() - pipeline_t0)
@@ -435,8 +563,12 @@ class Pipeline:
             self.fragments,
             self.scene_text_vectors,
             self.fragment_text_vectors,
+            self.fragment_visual_vectors,
             self.word_bm25,
             self.char_bm25,
+            self.memory_artifacts,
+            self.topic_router_artifacts,
+            self.ocr_artifacts,
             path,
         )
         logger.info("pipeline save_index: {:.2f}s -> {}", time.perf_counter() - t0, path)
@@ -474,6 +606,7 @@ class Pipeline:
             msg = "Search models are not available."
             raise RuntimeError(msg)
         self._ensure_scene_vectors()
+        self._ensure_auxiliary_artifacts()
         encoder_dt = time.perf_counter() - t0
 
         t0 = time.perf_counter()
@@ -485,11 +618,12 @@ class Pipeline:
             reranker=self.reranker,
             use_cross_encoder_rerank=use_cross_encoder_rerank,
         )
-        logger.info(
-            "search: {:.4f}s (encoder_init={:.4f}s), query={!r}, {} results",
-            time.perf_counter() - t0 + encoder_dt,
-            encoder_dt,
-            query[:80],
-            len(results),
-        )
+        if self.cfg.trace_search_logging:
+            logger.info(
+                "search: {:.4f}s (encoder_init={:.4f}s), query={!r}, {} results",
+                time.perf_counter() - t0 + encoder_dt,
+                encoder_dt,
+                query[:80],
+                len(results),
+            )
         return results

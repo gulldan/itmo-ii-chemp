@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from v5.contracts import (
     AsrBackend,
@@ -14,6 +15,39 @@ from v5.contracts import (
     TextEncoderBackend,
     TranscriptStrategy,
 )
+
+DEFAULT_VISUAL_FRAME_CACHE_DIR = "./output/v5_fragment_keyframes_shared"
+LEGACY_VISUAL_FRAME_CACHE_DIR = "./output/v5_fragment_keyframes"
+
+
+def resolve_visual_frame_cache_dir(cache_dir: str) -> str:
+    """Return the effective shared keyframe cache directory.
+
+    The visual keyframe cache is model-agnostic because cache keys depend only
+    on ``video_path`` and ``fragment_id``. The default therefore points to one
+    shared directory for every VL experiment. For backward compatibility, if the
+    new shared directory has not been created yet but the legacy default cache
+    already exists, the legacy directory is reused instead of recomputing
+    keyframes.
+
+    Args:
+        cache_dir: Configured cache directory.
+
+    Returns:
+        Effective cache directory path.
+    """
+    if cache_dir != DEFAULT_VISUAL_FRAME_CACHE_DIR:
+        return cache_dir
+
+    default_path = Path(DEFAULT_VISUAL_FRAME_CACHE_DIR)
+    if default_path.exists():
+        return str(default_path)
+
+    legacy_path = Path(LEGACY_VISUAL_FRAME_CACHE_DIR)
+    if legacy_path.exists():
+        return str(legacy_path)
+
+    return cache_dir
 
 
 @dataclass
@@ -33,6 +67,43 @@ class Config:
         text_device: Device used by the dense encoder.
         vllm_gpu_memory_utilization: GPU memory share reserved by the vLLM executor.
         vllm_tensor_parallel_size: Tensor parallel degree for vLLM embedding models.
+        vllm_cpu_offload_gb: CPU offload budget for vLLM model weights.
+        vllm_kv_cache_memory_bytes: Optional explicit KV/encoder cache budget for vLLM.
+        visual_branch_enabled: Whether to build an additional midpoint-keyframe retrieval head.
+        visual_frame_cache_dir: Shared directory for cached fragment keyframes used by the visual branch.
+        visual_frame_jpeg_quality: JPEG quality used when caching midpoint keyframes.
+        visual_candidate_limit: Candidate pool size produced by the visual branch before fusion.
+        visual_secondary_weight: Rank-fusion weight of the visual branch over the text anchor.
+        visual_secondary_fill_budget: Max number of visual-only residual hits that may enter the final list.
+        memory_retriever_enabled: Whether to add train-QA memory retrieval as an auxiliary video-level branch.
+        memory_ground_truth_path: Optional train QA file used to build the memory retriever.
+        memory_candidate_limit: Number of memory documents collected before aggregation to videos.
+        memory_video_limit: Number of videos surfaced by the memory branch before local fragment search.
+        memory_fragment_limit: Number of localized fragments kept per memory-selected video.
+        memory_branch_weight: Weight of the memory branch during union-level RRF fusion.
+        memory_dense_weight: Base weight of the dense field-aware memory sub-branches.
+        memory_word_weight: Base weight of the word-BM25 field-aware memory sub-branches.
+        memory_char_weight: Base weight of the char-BM25 field-aware memory sub-branches.
+        memory_exact_weight: Extra weight of the exact-memory fast path.
+        memory_near_duplicate_weight: Extra weight of the near-duplicate memory fast path.
+        memory_near_duplicate_threshold: Lexical threshold for promoting near-duplicate memory matches.
+        memory_entity_guard_penalty: Multiplicative penalty applied to entity-mismatched travel memory hits.
+        memory_video_prior_weight: Weight of the aggregated video prior when localizing memory-selected videos.
+        memory_localizer_weight: Weight of the fragment localizer score inside memory-selected videos.
+        topic_prior_enabled: Whether to boost candidates from the top memory-predicted topic.
+        topic_prior_weight: Additive bonus scale applied to videos matching the predicted topic.
+        topic_prior_min_confidence: Minimum normalized topic confidence needed before applying a boost.
+        topic_prior_top_k: Number of router predictions considered by the topic prior.
+        topic_group_prior_weight: Additive bonus for matching the coarse group of a routed topic.
+        ocr_lexical_enabled: Whether to add OCR-only lexical fragment retrieval from a prepared parquet file.
+        ocr_results_path: Optional OCR results parquet path.
+        ocr_candidate_limit: Candidate pool size produced by the OCR lexical branch.
+        ocr_topic_gate_enabled: Whether to turn the OCR branch on only for OCR-friendly routed topics.
+        ocr_topic_gate_min_confidence: Minimum topic-router probability required before OCR gating is opened.
+        fragment_word_branch_weight: RRF weight of the word-BM25 ASR branch when lexical fusion is enabled.
+        fragment_char_branch_weight: RRF weight of the char-BM25 ASR branch when lexical fusion is enabled.
+        ocr_word_branch_weight: RRF weight of the OCR word-BM25 branch.
+        ocr_char_branch_weight: RRF weight of the OCR char-BM25 branch.
         retrieval_backend: Retrieval engine used at query time.
         collection_name: Qdrant collection name for fragment vectors.
         prefetch_limit: Per-branch candidate count before fusion.
@@ -52,6 +123,7 @@ class Config:
         enable_asr_fallback: Whether to run ASR when prepared transcripts are absent.
         text_model_local_files_only: Whether to load the dense encoder strictly from local cache.
         show_progress: Whether to display tqdm progress bars for long-running CLI steps.
+        trace_search_logging: Whether to emit per-query stage timings for retrieval debugging.
         top_k: Default number of search results to return.
         candidate_limit: Fused candidate pool size before deduplication.
         query_variant_limit: Number of normalized query variants to try.
@@ -121,6 +193,43 @@ class Config:
     text_device: TextDevice = "auto"
     vllm_gpu_memory_utilization: float = 0.9
     vllm_tensor_parallel_size: int = 1
+    vllm_cpu_offload_gb: float = 0.0
+    vllm_kv_cache_memory_bytes: int | None = None
+    visual_branch_enabled: bool = False
+    visual_frame_cache_dir: str = DEFAULT_VISUAL_FRAME_CACHE_DIR
+    visual_frame_jpeg_quality: int = 85
+    visual_candidate_limit: int = 32
+    visual_secondary_weight: float = 0.45
+    visual_secondary_fill_budget: int = 1
+    memory_retriever_enabled: bool = False
+    memory_ground_truth_path: str | None = None
+    memory_candidate_limit: int = 64
+    memory_video_limit: int = 10
+    memory_fragment_limit: int = 2
+    memory_branch_weight: float = 0.6
+    memory_dense_weight: float = 1.0
+    memory_word_weight: float = 0.5
+    memory_char_weight: float = 0.45
+    memory_exact_weight: float = 1.1
+    memory_near_duplicate_weight: float = 0.75
+    memory_near_duplicate_threshold: float = 0.86
+    memory_entity_guard_penalty: float = 0.2
+    memory_video_prior_weight: float = 0.65
+    memory_localizer_weight: float = 0.35
+    topic_prior_enabled: bool = False
+    topic_prior_weight: float = 0.5
+    topic_prior_min_confidence: float = 0.4
+    topic_prior_top_k: int = 2
+    topic_group_prior_weight: float = 0.14
+    ocr_lexical_enabled: bool = False
+    ocr_results_path: str | None = None
+    ocr_candidate_limit: int = 24
+    ocr_topic_gate_enabled: bool = True
+    ocr_topic_gate_min_confidence: float = 0.18
+    fragment_word_branch_weight: float = 0.18
+    fragment_char_branch_weight: float = 0.3
+    ocr_word_branch_weight: float = 0.18
+    ocr_char_branch_weight: float = 0.3
     retrieval_backend: RetrievalBackend = "dense_flat"
     collection_name: str = "fragments_v5"
     prefetch_limit: int = 100
@@ -142,6 +251,7 @@ class Config:
     enable_asr_fallback: bool = False
     text_model_local_files_only: bool = True
     show_progress: bool = True
+    trace_search_logging: bool = False
 
     top_k: int = 5
     candidate_limit: int = 64

@@ -25,7 +25,7 @@ type RetrievalBackend = Literal["dense_flat", "qdrant_hybrid"]
 type FragmentGenerationStrategy = Literal["fixed_windows", "multi_scale_windows", "legacy_spans"]
 type DenseSearchStrategy = Literal["fragment_only", "scene_then_fragment"]
 type TextDevice = Literal["auto", "cuda", "cpu"]
-type TextEncoderBackend = Literal["sentence_transformers", "vllm"]
+type TextEncoderBackend = Literal["sentence_transformers", "vllm", "vllm_multimodal"]
 
 
 @dataclass
@@ -178,6 +178,31 @@ class QueryJudgement:
     entry_id: str
     query: str
     relevant_fragments: list[RelevantFragment]
+
+
+@dataclass(frozen=True)
+class TrainQaExample:
+    """Annotated train-set example used by memory/topic retrieval branches.
+
+    Attributes:
+        question_id: Stable training question identifier.
+        topic: Topic label attached to the train example.
+        question_ru: Russian phrasing of the question, if present.
+        question_en: English phrasing of the question, if present.
+        answer_en: English answer text, if present.
+        video_file: Ground-truth video identifier from the annotation file.
+        start_ms: Ground-truth fragment start timestamp in milliseconds.
+        end_ms: Ground-truth fragment end timestamp in milliseconds.
+    """
+
+    question_id: str
+    topic: str
+    question_ru: str
+    question_en: str
+    answer_en: str
+    video_file: str
+    start_ms: int
+    end_ms: int
 
 
 @dataclass
@@ -818,3 +843,37 @@ def load_ground_truth(path: str) -> list[QueryJudgement]:
         )
 
     return list(grouped.values())
+
+
+def load_train_qa_examples(path: str) -> list[TrainQaExample]:
+    """Load multilingual train QA annotations used by auxiliary retrieval heads.
+
+    Args:
+        path: CSV/JSON/JSONL/Parquet file with train annotations.
+
+    Returns:
+        Parsed train examples preserving topic, multilingual questions, answer text,
+        and ground-truth video interval metadata.
+    """
+    rows = _read_rows(Path(path))
+    examples: list[TrainQaExample] = []
+    for row in rows:
+        question_id = str(_pick_first(row, ("question_id", "entry_id", "query_id", "id")) or "").strip()
+        video_file = str(_pick_first(row, ("video_file", "video", "file")) or "").strip()
+        if not question_id or not video_file:
+            continue
+        start = _pick_first(row, ("start_ms", "start", "begin"))
+        end = _pick_first(row, ("end_ms", "end", "finish"))
+        examples.append(
+            TrainQaExample(
+                question_id=question_id,
+                topic=str(_pick_first(row, ("topic",)) or "unknown").strip() or "unknown",
+                question_ru=str(_pick_first(row, ("question_ru",)) or "").strip(),
+                question_en=str(_pick_first(row, ("question_en", "question", "query", "text")) or "").strip(),
+                answer_en=str(_pick_first(row, ("answer_en", "answer")) or "").strip(),
+                video_file=video_file,
+                start_ms=_parse_time(start, assume_ms="start_ms" in row) if start is not None else 0,
+                end_ms=_parse_time(end, assume_ms="end_ms" in row) if end is not None else 0,
+            )
+        )
+    return examples

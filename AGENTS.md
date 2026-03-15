@@ -6,10 +6,13 @@
 
 Главный baseline-контур находится в `v5/`.
 
+Best-known leaderboard score на 2026-03-14: **0.39552** (Qwen3-Embedding-4B + Parakeet v3 + vLLM + dense_flat + fixed_windows 60s/20s).
+
 - `v5/` — основной и актуальный путь для retrieval, submission и дальнейших улучшений.
 - `v1/`, `v2/`, `v3/`, `v4/` — исторические итерации, эксперименты и то, что команда уже попробовала. Не использовать их как точку по умолчанию, если задача явно не про них.
 - `demo/` — отдельное фронтенд-демо интерфейса поиска для презентации. Для кодовых задач по baseline-решению его обычно можно не смотреть и игнорировать.
 - `presentation/` — материалы презентации. Для работы над кодом и baseline-логикой их можно игнорировать.
+- `eda/` — исследование данных (EDA). Содержит анализ датасета и рекомендации.
 
 Если задача сформулирована без уточнений, по умолчанию работай в `v5/`.
 
@@ -108,6 +111,7 @@
 - `video_files.csv` используется для восстановления реальных видеофайлов и расширений
 - связь транскриптов/аудио и видео в dataset-specific loader идёт по общему media hash
 - `v5.submission` уже нормализует `video_file` до имени без пути и расширения
+- `--prepared-transcripts` позволяет подключить внешний ASR-bundle в формате parquet (`video_file`, `start`, `end`, `text`) — текущий best profile использует `dataset/audio_text_segments.parquet` после Parakeet TDT 0.6B v3
 
 ### Официальные метрики
 
@@ -153,17 +157,18 @@
 manifest / corpus root
     -> contracts.load_corpus(...)
     -> transcript_source.TranscriptProvider
-        -> manifest transcript или ASR по плану из asr.py / asr_runtime.py
+        -> manifest transcript / prepared parquet / ASR по плану из asr.py / asr_runtime.py
     -> fragment_builder.FragmentBuilder
-        -> SceneRecord + FragmentRecord
+        -> SceneRecord + FragmentRecord (fixed_windows 60s / 20s)
     -> text_encoder.TextEncoder
-        -> dense embeddings
+        -> dense embeddings (Qwen3-Embedding-4B via vLLM или multilingual-e5)
     -> sparse.SparseBM25
         -> word BM25 + char-trigram BM25
     -> index_store.build_index(...)
-        -> локальный Qdrant hybrid index
+        -> dense_flat exact search (основной backend)
+        -> optional Qdrant hybrid (экспериментальный)
     -> search_runtime.SearchService
-        -> query variants + fused retrieval + lightweight rerank + dedupe
+        -> query variants + dense retrieval + lightweight rerank + dedupe
     -> SearchHit[]
     -> submission.py / metrics.py / cli.py
 ```
@@ -217,14 +222,16 @@ manifest / corpus root
 
 - `v5/text_encoder.py`
   - dense-энкодер для документов и запросов
+  - поддерживает `sentence-transformers` backend (multilingual-e5, Qwen3-Embedding-0.6B) и `vLLM` backend (Qwen3-Embedding-4B)
   - отвечает только за embeddings
-  - не должен знать про Qdrant, submission или метрики
+  - не должен знать про index_store, submission или метрики
 - `v5/sparse.py`
   - sparse lexical retrieval через BM25
   - отдельно поддерживает word tokenizer и char trigram tokenizer
   - нужен для устойчивости к шумным и неточным запросам
 - `v5/index_store.py`
-  - строит hybrid index в Qdrant и выполняет fused retrieval
+  - хранит dense flat matrix и выполняет exact dense retrieval (основной backend)
+  - опционально поддерживает Qdrant hybrid backend для экспериментов
   - отвечает за плотные и sparse-векторы, payload и multi-branch search
   - не должен содержать верхнеуровневую orchestration-логику пайплайна
 - `v5/persistence.py`
@@ -236,12 +243,13 @@ manifest / corpus root
 
 - `v5/search_runtime.py`
   - владеет query-time логикой поверх уже готового индекса
-  - отвечает за query variants, secondary rerank, lexical rescoring и dedupe
+  - отвечает за query variants, dense retrieval, cluster-level plateau scoring, per-video diversity и dedupe
+  - lexical rescoring и secondary rerank доступны как opt-in абляции
   - должен оставаться лёгким и быстрым
   - любое усложнение здесь нужно оценивать по latency и памяти
 - `v5/runtime.py`
   - главный orchestrator пайплайна
-  - связывает загрузку корпуса, transcript provider, fragment builder, encoding, sparse indexing, Qdrant, persistence и search service
+  - связывает загрузку корпуса, transcript provider, fragment builder, encoding, sparse indexing, dense_flat / optional Qdrant, persistence и search service
   - `Pipeline` должен координировать слои, а не подменять их собой
   - если в `runtime.py` разрастается бизнес-логика retrieval или ASR, её нужно выносить обратно в профильный модуль
 
@@ -257,6 +265,22 @@ manifest / corpus root
   - официальный evaluation layer
   - считает `SR@K`, `VR@K`, `AvgSR`, `AvgVR`, `FinalScore`
   - любые изменения здесь особенно чувствительны, потому что это слой интерпретации качества
+- `v5/fusion.py`
+  - late fusion нескольких retrieval-веток
+  - консервативная схема: primary + residual secondary fill-in
+- `v5/reranker.py`
+  - cross-encoder reranking (Qwen3-Reranker-0.6B)
+  - opt-in stage, по умолчанию выключен
+- `v5/keyframes.py`
+  - keyframe extraction из видео
+  - используется только в preprocessing, не в hot path
+- `v5/text_spotting.py`
+  - OCR / scene text detection
+  - preprocessing-only модуль
+- `v5/validation.py`
+  - валидация входных данных и конфигурации
+- `v5/demo.py`
+  - интерактивный демо-интерфейс
 
 ### Контракты между слоями
 
@@ -327,7 +351,7 @@ manifest / corpus root
 1. Явный бриф от организаторов и подтверждённые ограничения задачи.
 2. Код и конфиги (`pyproject.toml`, `demo/package.json`, файлы в `v5/`).
 3. Тесты в `tests/`.
-4. Актуальная документация `README.md` и `docs/v5.md`.
+4. Актуальная документация `README.md`, `docs/v5.md` и `docs/architecture.md`.
 5. Старые документы по `v1-v4`.
 
 `main.py` сейчас заглушка и не является production entrypoint. Для CLI-потока используй `python -m v5.cli`.
@@ -339,7 +363,7 @@ manifest / corpus root
   - ASR contracts/runtime
   - fragment building
   - dense + sparse retrieval
-  - local Qdrant-backed index
+  - dense_flat exact search (основной backend), optional Qdrant hybrid
   - search, eval, submit CLI
 - `tests/`
   - целевые тесты на `v5`
@@ -349,11 +373,17 @@ manifest / corpus root
   - не является источником истины для baseline-кода
   - смотреть только если задача явно про фронтенд или презентационный сценарий
 - `presentation/`
-  - слайды и презентационные материалы
+  - слайды (`pres_v3.pptx`) и видео-демо (`itmo-okko-demo.webm`)
   - не участвуют в baseline-логике
   - для кодовых задач обычно не нужны
 - `docs/`
-  - заметки по версиям пайплайна
+  - `v5.md` — техническая документация v5: форматы данных, команды, конфигурации
+  - `architecture.md` — модульная схема, карта компонентов, журнал экспериментов, результаты
+  - `v1.md`–`v4.md` — документация предыдущих итераций
+- `eda/`
+  - `REPORT.md` — исследование датасета (статистика, распределения, рекомендации)
+  - `run_eda.py` — скрипт генерации EDA-отчёта
+  - `figures/` — графики и визуализации
 - `output/`
   - локальные артефакты индексации и кэшей
   - не считать источником истины
@@ -386,19 +416,30 @@ bun install
 
 ### V5 CLI
 
-Построить индекс:
+Построить индекс (best-known profile на 2026-03-14):
 
 ```bash
 uv run python -m v5.cli index \
-  --manifest path/to/corpus_manifest.csv \
-  --index output/index_v5.pkl
+  --corpus-root dataset/video-rag \
+  --prepared-transcripts dataset/audio_text_segments.parquet \
+  --transcript-strategy manifest \
+  --fragment-generation-strategy fixed_windows \
+  --retrieval-backend dense_flat \
+  --text-model-name output/models/Qwen3-Embedding-4B \
+  --text-encoder-backend vllm \
+  --trust-remote-code \
+  --text-batch-size 1 \
+  --text-max-seq-length 512 \
+  --text-device cuda \
+  --vllm-gpu-memory-utilization 0.70 \
+  --index output/index.pkl
 ```
 
 Поиск:
 
 ```bash
 uv run python -m v5.cli search \
-  --index output/index_v5.pkl \
+  --index output/index.pkl \
   --query "парень раскинул руки на корабле"
 ```
 
@@ -406,8 +447,8 @@ uv run python -m v5.cli search \
 
 ```bash
 uv run python -m v5.cli submit \
-  --index output/index_v5.pkl \
-  --queries path/to/test_queries.csv \
+  --index output/index.pkl \
+  --queries dataset/video-rag/test/test.csv \
   --output output/submission.csv
 ```
 
@@ -415,8 +456,8 @@ uv run python -m v5.cli submit \
 
 ```bash
 uv run python -m v5.cli eval \
-  --index output/index_v5.pkl \
-  --ground-truth path/to/train_ground_truth.csv
+  --index output/index.pkl \
+  --ground-truth dataset/video-rag/train/train_qa.csv
 ```
 
 ### Python-проверки

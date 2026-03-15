@@ -7,7 +7,7 @@ from pathlib import Path
 
 import polars as pl
 
-from v5.contracts import load_corpus, load_ground_truth, load_queries
+from v5.contracts import load_corpus, load_ground_truth, load_queries, load_train_qa_examples
 
 
 def test_load_corpus_allows_transcript_only_manifest(tmp_path: Path) -> None:
@@ -256,3 +256,24 @@ def test_load_ground_truth_supports_question_id_and_multilingual_columns(tmp_pat
         "videos/video_ffff0000.mp4",
     ]
     assert judgements[0].relevant_fragments[0].start_ms == 12500
+
+
+def test_load_train_qa_examples_preserves_topic_multilingual_fields_and_answer(tmp_path: Path) -> None:
+    train_csv = tmp_path / "train_qa.csv"
+    train_csv.write_text(
+        "question_id,topic,question_en,question_ru,answer_en,video_file,start,end\n"
+        "7,learn-urdu,How to greet?,Как поздороваться?,Say assalamu alaikum,videos/video_abcd1234.webm,12.5,20.0\n",
+        encoding="utf-8",
+    )
+
+    examples = load_train_qa_examples(str(train_csv))
+
+    assert len(examples) == 1
+    assert examples[0].question_id == "7"
+    assert examples[0].topic == "learn-urdu"
+    assert examples[0].question_en == "How to greet?"
+    assert examples[0].question_ru == "Как поздороваться?"
+    assert examples[0].answer_en == "Say assalamu alaikum"
+    assert examples[0].video_file == "videos/video_abcd1234.webm"
+    assert examples[0].start_ms == 12500
+    assert examples[0].end_ms == 20000
