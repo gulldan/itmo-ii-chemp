@@ -15,7 +15,9 @@ from v5.auxiliary_retrieval import MEMORY_FIELD_NAMES, MemoryArtifacts, MemoryDo
 from v5.config import Config
 from v5.contracts import FragmentRecord, SceneRecord, SearchHit, SubtitleEntry, canonical_video_file
 from v5.index_store import dense_search_fragments, search_fragments
-from v5.normalize import char_ngrams, generate_query_variants, normalize_text, tokenize_words
+from v5.learned_fusion import LearnedFusionArtifacts, predict_learned_fusion_scores
+from v5.metrics import interval_iou
+from v5.normalize import char_ngrams, contains_cyrillic, generate_query_variants, normalize_text, tokenize_words
 from v5.reranker import QwenReranker
 from v5.sparse import SparseBM25
 from v5.text_encoder import TextEncoder
@@ -46,6 +48,29 @@ _TRAVEL_ENTITY_ALIASES = {
     "turkey": {"turkey", "turkey's"},
     "uae": {"uae", "uae's", "emirates", "emirati"},
     "usa": {"usa", "usa's", "u.s.a", "us", "u.s.", "america", "american"},
+}
+_MEMORY_BUCKET_MULTIPLIERS = {
+    "default": 1.0,
+    "learn": 1.12,
+    "sign-language": 1.2,
+    "sing": 1.08,
+    "travel": 0.92,
+    "self-defense": 0.82,
+    "playing": 0.82,
+}
+_OCR_BUCKET_MULTIPLIERS = {
+    "default": 1.0,
+    "3D-printing": 1.3,
+    "learn-chinese": 1.2,
+    "news": 1.28,
+    "travel": 1.12,
+}
+_TOPIC_BUCKET_MULTIPLIERS = {
+    "default": 1.0,
+    "learn": 1.08,
+    "sing": 1.05,
+    "travel": 0.96,
+    "playing": 0.82,
 }
 
 
@@ -130,6 +155,7 @@ class SearchArtifacts:
     memory_artifacts: MemoryArtifacts | None
     topic_router_artifacts: TopicRouterArtifacts | None
     ocr_artifacts: OcrArtifacts | None
+    learned_fusion_artifacts: LearnedFusionArtifacts | None
     scene_index_by_id: dict[str, int]
     fragment_index_by_id: dict[str, int]
     fragment_indexes_by_scene_id: dict[str, list[int]]
@@ -197,6 +223,16 @@ class SearchService:
         if self.cfg.trace_search_logging:
             logger.info(message, *args)
 
+    def _postprocess_pool_limit(self) -> int:
+        """Return the largest shortlist size required by downstream rerankers."""
+        return max(
+            self.cfg.candidate_limit,
+            self.cfg.secondary_rerank_limit,
+            self.cfg.cross_encoder_rerank_limit,
+            self.cfg.learned_fusion_limit,
+            self.cfg.top_k,
+        )
+
     def search(
         self,
         query: str,
@@ -205,6 +241,7 @@ class SearchService:
         use_secondary_rerank: bool | None = None,
         reranker: QwenReranker | None = None,
         use_cross_encoder_rerank: bool | None = None,
+        use_learned_fusion: bool | None = None,
     ) -> list[SearchHit]:
         """Search the fragment index and return top-k submission-ready hits.
 
@@ -215,6 +252,7 @@ class SearchService:
             use_secondary_rerank: Optional secondary rerank toggle override.
             reranker: Optional cross-encoder reranker instance.
             use_cross_encoder_rerank: Optional cross-encoder rerank toggle override.
+            use_learned_fusion: Optional learned fusion toggle override.
 
         Returns:
             Ranked top-k search hits.
@@ -228,7 +266,7 @@ class SearchService:
         self._trace_log("query encode: {:.4f}s, {} variants", time.perf_counter() - t0, len(query_variants))
         topic_predictions = self._predict_topic_distribution(query)
 
-        candidate_limit = max(final_top_k, self.cfg.candidate_limit)
+        candidate_limit = max(final_top_k, self._postprocess_pool_limit())
         t0 = time.perf_counter()
         if self.cfg.retrieval_backend == "dense_flat":
             if self.cfg.dense_search_strategy == "scene_then_fragment":
@@ -266,7 +304,7 @@ class SearchService:
         if self.cfg.topic_prior_enabled and topic_predictions:
             hits = self._apply_topic_prior(hits, topic_predictions)
 
-        prefilter_limit = max(candidate_limit, self.cfg.secondary_rerank_limit)
+        prefilter_limit = max(candidate_limit, self._postprocess_pool_limit())
         hits = self._select_diverse_hits(hits, limit=prefilter_limit, per_video_cap=self.cfg.candidate_hits_per_video)
 
         apply_secondary_rerank = self.cfg.secondary_rerank_enabled if use_secondary_rerank is None else use_secondary_rerank
@@ -316,6 +354,17 @@ class SearchService:
                 max_hits_per_video=self.cfg.candidate_hits_per_video,
             )
             self._trace_log("visual residual fusion: {:.4f}s, {} visual hits", time.perf_counter() - t0, len(visual_hits))
+
+        if self.cfg.segment_rerank_enabled:
+            t0 = time.perf_counter()
+            fused_hits = self._segment_aware_rerank(fused_hits, query_variants)
+            self._trace_log("segment rerank: {:.4f}s", time.perf_counter() - t0)
+
+        apply_learned_fusion = self.cfg.learned_fusion_enabled if use_learned_fusion is None else use_learned_fusion
+        if apply_learned_fusion and self.artifacts.learned_fusion_artifacts is not None:
+            t0 = time.perf_counter()
+            fused_hits = self._apply_learned_fusion(query_variants, topic_predictions, fused_hits)
+            self._trace_log("learned fusion: {:.4f}s", time.perf_counter() - t0)
 
         selected = self._select_diverse_hits(fused_hits, limit=final_top_k, per_video_cap=self.cfg.max_hits_per_video)
         if self.cfg.local_refinement_enabled:
@@ -513,6 +562,8 @@ class SearchService:
         hit: SearchHit,
         support_hits: list[SearchHit],
         query_variants: list[str],
+        *,
+        target_durations_sec: tuple[float, ...] | None = None,
     ) -> SearchHit:
         """Choose a transcript-aligned interval around one selected anchor."""
         scene_index = self.artifacts.scene_index_by_id.get(hit.scene_id)
@@ -563,10 +614,11 @@ class SearchService:
         center_points = {anchor_midpoint_ms}
         center_points.update((support_hit.start_ms + support_hit.end_ms) // 2 for support_hit in limited_support[:3])
 
+        candidate_durations = target_durations_sec or self.cfg.local_refinement_target_durations_sec
         for center_ms in center_points:
             if abs(center_ms - anchor_midpoint_ms) > radius_ms:
                 continue
-            for target_duration_sec in self.cfg.local_refinement_target_durations_sec:
+            for target_duration_sec in candidate_durations:
                 target_duration_ms = int(target_duration_sec * 1000)
                 raw_start_ms = max(scene.start_ms, center_ms - (target_duration_ms // 2))
                 raw_end_ms = min(scene.end_ms, raw_start_ms + target_duration_ms)
@@ -599,14 +651,15 @@ class SearchService:
                 )
 
         if best_candidate.start_ms == hit.start_ms and best_candidate.end_ms == hit.end_ms:
-            return hit
+            return replace(hit, segment_score=best_candidate.score)
 
         return replace(
             hit,
             start_ms=best_candidate.start_ms,
             end_ms=best_candidate.end_ms,
-            text=best_candidate.text,
+            text=self._merge_candidate_text(best_candidate.text, hit.text),
             duration_sec=(best_candidate.end_ms - best_candidate.start_ms) / 1000.0,
+            segment_score=best_candidate.score,
         )
 
     def _compose_interval_text(self, entries: list[SubtitleEntry], start_ms: int, end_ms: int) -> str:
@@ -678,7 +731,7 @@ class SearchService:
         topic_predictions: list[tuple[str, float]],
     ) -> tuple[list[SearchHit], dict[str, float]]:
         """Fuse dense and lexical fragment retrieval for dense_flat backend."""
-        pool_limit = max(limit, self.cfg.candidate_limit, self.cfg.secondary_rerank_limit)
+        pool_limit = max(limit, self._postprocess_pool_limit())
         branch_sources: list[tuple[list[SearchHit], float]] = []
         if self.artifacts.fragment_text_vectors.size != 0:
             branch_sources.append(
@@ -717,7 +770,12 @@ class SearchService:
                 topic_predictions=topic_predictions,
             )
             if memory_hits:
-                branch_sources.append((memory_hits, self.cfg.memory_branch_weight))
+                branch_sources.append(
+                    (
+                        memory_hits,
+                        self._branch_weight("memory", topic_predictions, self.cfg.memory_branch_weight),
+                    )
+                )
 
         ocr_artifacts = self.artifacts.ocr_artifacts
         if ocr_artifacts is not None and self._ocr_branch_enabled(topic_predictions):
@@ -729,7 +787,7 @@ class SearchService:
                         query_variants,
                         self.cfg.ocr_candidate_limit,
                     ),
-                    self.cfg.ocr_word_branch_weight,
+                    self._branch_weight("ocr", topic_predictions, self.cfg.ocr_word_branch_weight),
                 )
             )
             branch_sources.append(
@@ -740,7 +798,7 @@ class SearchService:
                         query_variants,
                         self.cfg.ocr_candidate_limit,
                     ),
-                    self.cfg.ocr_char_branch_weight,
+                    self._branch_weight("ocr", topic_predictions, self.cfg.ocr_char_branch_weight),
                 )
             )
 
@@ -778,20 +836,35 @@ class SearchService:
             return [], {}
 
         doc_limit = min(max(self.cfg.memory_candidate_limit, limit), len(artifacts.documents))
-        branch_sources = self._memory_document_branch_sources(artifacts, query_variants, query_vectors, doc_limit)
+        exact_doc_hits = self._exact_memory_document_hits(artifacts, query_variants)
+        near_doc_hits = self._near_duplicate_memory_document_hits(artifacts, query_variants, doc_limit)
+        branch_sources = self._memory_document_branch_sources(
+            artifacts,
+            query_variants,
+            query_vectors,
+            doc_limit,
+            exact_doc_hits=exact_doc_hits,
+            near_doc_hits=near_doc_hits,
+        )
         fused_docs = self._weighted_rrf_fuse_memory_hits(branch_sources)
         if not fused_docs:
             return [], {}
 
+        fast_path_docs = self._memory_fast_path_docs(exact_doc_hits, near_doc_hits)
+
         video_scores: defaultdict[str, float] = defaultdict(float)
         video_best_variant: dict[str, str] = {}
         video_best_doc: dict[str, MemoryDocument] = {}
+        video_match_type: dict[str, str] = {}
         topic_scores: defaultdict[str, float] = defaultdict(float)
         for doc_hit in fused_docs[:doc_limit]:
-            video_scores[doc_hit.video_id] += doc_hit.score
-            topic_scores[doc_hit.topic] += doc_hit.score
+            boosted_score = doc_hit.score * fast_path_docs.get(doc_hit.document_id, 1.0)
+            video_scores[doc_hit.video_id] += boosted_score
+            topic_scores[doc_hit.topic] += boosted_score
             video_best_variant.setdefault(doc_hit.video_id, doc_hit.query_variant)
             video_best_doc.setdefault(doc_hit.video_id, artifacts.documents[doc_hit.document_index])
+            if doc_hit.video_id not in video_match_type:
+                video_match_type[doc_hit.video_id] = doc_hit.matched_field
 
         candidates: list[SearchHit] = []
         ranked_videos = sorted(video_scores.items(), key=lambda item: item[1], reverse=True)[: self.cfg.memory_video_limit]
@@ -853,24 +926,135 @@ class SearchService:
             if not local_rankings:
                 continue
             local_hits = self._rrf_fuse_hits(*local_rankings)
+            fallback_variant = video_best_variant.get(video_id, "")
+            best_doc = video_best_doc.get(video_id)
+            evidence_text = self._memory_evidence_text(best_doc)
+            match_type = video_match_type.get(video_id, "")
+            local_hits = self._apply_memory_interval_guidance(local_hits, best_doc, match_type)
             local_hits = self._select_diverse_hits(
                 local_hits,
                 limit=self.cfg.memory_fragment_limit,
                 per_video_cap=self.cfg.memory_fragment_limit,
             )
-            fallback_variant = video_best_variant.get(video_id, "")
-            evidence_text = self._memory_evidence_text(video_best_doc.get(video_id))
             for hit in local_hits:
+                memory_question = (best_doc.question_en or best_doc.question_ru) if best_doc is not None else ""
+                memory_answer = best_doc.answer_en if best_doc is not None else ""
+                topic_name = best_doc.topic if best_doc is not None else ""
                 candidates.append(
                     replace(
                         hit,
                         score=(self.cfg.memory_video_prior_weight * video_score + self.cfg.memory_localizer_weight * hit.score),
                         query_variant=hit.query_variant or fallback_variant,
                         text=self._merge_fragment_text(hit.text, extra_label="MEMORY", extra_text=evidence_text),
+                        memory_question=memory_question,
+                        memory_answer=memory_answer,
+                        memory_match_type=match_type,
+                        topic_name=topic_name,
+                        source_bucket=self._bucket_name(topic_name),
                     )
                 )
         candidates.sort(key=lambda item: item.score, reverse=True)
         return candidates[:limit], dict(topic_scores)
+
+    def _apply_memory_interval_guidance(
+        self,
+        hits: list[SearchHit],
+        document: MemoryDocument | None,
+        match_type: str,
+    ) -> list[SearchHit]:
+        """Bias exact/near memory candidates toward the matched train intervals."""
+        if not hits or document is None or not document.intervals_ms:
+            return hits
+        if match_type != "exact" and not match_type.startswith("near_"):
+            return hits
+        if self.cfg.memory_interval_prior_weight <= 0.0:
+            return hits
+
+        adjusted_hits: list[SearchHit] = []
+        for hit in hits:
+            interval_hit, interval_score = self._memory_interval_guided_hit(hit, document, match_type)
+            adjusted_hits.append(
+                replace(
+                    interval_hit,
+                    score=interval_hit.score + (self.cfg.memory_interval_prior_weight * interval_score),
+                    segment_score=max(interval_hit.segment_score, interval_score),
+                )
+            )
+        adjusted_hits.sort(key=lambda item: item.score, reverse=True)
+        return adjusted_hits
+
+    def _memory_interval_guided_hit(
+        self,
+        hit: SearchHit,
+        document: MemoryDocument,
+        match_type: str,
+    ) -> tuple[SearchHit, float]:
+        """Snap one memory candidate to the most plausible train-QA interval."""
+        interval = self._best_memory_interval(hit, document.intervals_ms)
+        if interval is None:
+            return hit, 0.0
+        start_ms, end_ms = interval
+        interval_score = self._memory_interval_prior_score(hit, start_ms, end_ms, match_type)
+        if interval_score <= 0.0:
+            return hit, 0.0
+        if start_ms == hit.start_ms and end_ms == hit.end_ms:
+            return replace(hit, segment_score=max(hit.segment_score, interval_score)), interval_score
+
+        interval_text = self._memory_interval_text(hit, start_ms, end_ms)
+        guided_hit = replace(
+            hit,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            text=self._merge_candidate_text(interval_text, hit.text) if interval_text else hit.text,
+            duration_sec=(end_ms - start_ms) / 1000.0,
+            segment_score=max(hit.segment_score, interval_score),
+        )
+        return guided_hit, interval_score
+
+    def _best_memory_interval(
+        self,
+        hit: SearchHit,
+        intervals_ms: tuple[tuple[int, int], ...],
+    ) -> tuple[int, int] | None:
+        """Pick the train interval that best aligns with the candidate hit."""
+        if not intervals_ms:
+            return None
+        scored_intervals: list[tuple[float, tuple[int, int]]] = []
+        for start_ms, end_ms in intervals_ms:
+            iou, containment, midpoint_delta_ms = interval_similarity(hit.start_ms, hit.end_ms, start_ms, end_ms)
+            midpoint_radius_ms = max(hit.end_ms - hit.start_ms, 60_000)
+            midpoint_score = max(0.0, 1.0 - (midpoint_delta_ms / midpoint_radius_ms))
+            scored_intervals.append((max(iou, containment, 0.45 * midpoint_score), (start_ms, end_ms)))
+        scored_intervals.sort(key=lambda item: item[0], reverse=True)
+        return scored_intervals[0][1]
+
+    def _memory_interval_prior_score(
+        self,
+        hit: SearchHit,
+        start_ms: int,
+        end_ms: int,
+        match_type: str,
+    ) -> float:
+        """Return a bounded support score from the matched train interval."""
+        iou, containment, midpoint_delta_ms = interval_similarity(hit.start_ms, hit.end_ms, start_ms, end_ms)
+        midpoint_radius_ms = max(hit.end_ms - hit.start_ms, 60_000)
+        midpoint_score = max(0.0, 1.0 - (midpoint_delta_ms / midpoint_radius_ms))
+        base_score = max(iou, containment, 0.45 * midpoint_score)
+        if match_type == "exact":
+            return base_score
+        if match_type.startswith("near_"):
+            return 0.75 * base_score
+        return 0.0
+
+    def _memory_interval_text(self, hit: SearchHit, start_ms: int, end_ms: int) -> str:
+        """Collect transcript text aligned with one train-guided interval."""
+        scene_index = self.artifacts.scene_index_by_id.get(hit.scene_id)
+        if scene_index is None:
+            return ""
+        scene = self.artifacts.scenes[scene_index]
+        if not scene.transcript_entries:
+            return ""
+        return self._compose_interval_text(scene.transcript_entries, start_ms, end_ms)
 
     def _scene_guided_fragment_candidates(
         self,
@@ -889,7 +1073,7 @@ class SearchService:
 
         fragment_limit_per_scene = max(self.cfg.scene_fragment_limit, 1)
         candidate_hits: list[SearchHit] = []
-        pool_limit = max(limit, self.cfg.secondary_rerank_limit)
+        pool_limit = max(limit, self._postprocess_pool_limit())
 
         for scene_id, scene_score, fallback_variant in ranked_scenes[:scene_fetch_limit]:
             fragment_indexes = self.artifacts.fragment_indexes_by_scene_id.get(scene_id, [])
@@ -1047,6 +1231,7 @@ class SearchService:
                     duration_sec=fragment.duration_sec,
                     query_variant=variant,
                     lexical_score=score,
+                    ocr_text=ocr_text,
                 )
                 current = merged.get(hit.fragment_id)
                 if current is None or hit.score > current.score:
@@ -1060,16 +1245,14 @@ class SearchService:
         query_variants: list[str],
         query_vectors: np.ndarray,
         limit: int,
+        *,
+        exact_doc_hits: list[_MemoryDocHit] | None = None,
+        near_doc_hits: list[_MemoryDocHit] | None = None,
     ) -> list[tuple[list[_MemoryDocHit], float]]:
         """Build weighted field-aware branch sources for memory retrieval."""
         branch_sources: list[tuple[list[_MemoryDocHit], float]] = []
-        branch_sources.append((self._exact_memory_document_hits(artifacts, query_variants), self.cfg.memory_exact_weight))
-        branch_sources.append(
-            (
-                self._near_duplicate_memory_document_hits(artifacts, query_variants, limit),
-                self.cfg.memory_near_duplicate_weight,
-            )
-        )
+        branch_sources.append(((exact_doc_hits or []), self.cfg.memory_exact_weight))
+        branch_sources.append(((near_doc_hits or []), self.cfg.memory_near_duplicate_weight))
         for field_name in MEMORY_FIELD_NAMES:
             if field_name in artifacts.dense_vectors_by_field:
                 branch_sources.append(
@@ -1251,6 +1434,21 @@ class SearchService:
                         merged[candidate.document_id] = candidate
         return sorted(merged.values(), key=lambda item: item.score, reverse=True)
 
+    def _memory_fast_path_docs(
+        self,
+        exact_doc_hits: list[_MemoryDocHit],
+        near_doc_hits: list[_MemoryDocHit],
+    ) -> dict[str, float]:
+        """Return additional multipliers for high-confidence duplicate memory hits."""
+        if not self.cfg.memory_fast_path_enabled:
+            return {}
+        multipliers: dict[str, float] = {}
+        for hit in exact_doc_hits:
+            multipliers[hit.document_id] = max(multipliers.get(hit.document_id, 1.0), self.cfg.memory_fast_path_exact_multiplier)
+        for hit in near_doc_hits:
+            multipliers[hit.document_id] = max(multipliers.get(hit.document_id, 1.0), self.cfg.memory_fast_path_near_multiplier)
+        return multipliers
+
     def _memory_entity_guard_multiplier(self, query_variant: str, document: MemoryDocument) -> float:
         """Penalize travel memory docs whose destination entity conflicts with the query."""
         if not document.topic.startswith("travel-"):
@@ -1321,6 +1519,112 @@ class SearchService:
             if is_ocr_helpful_topic(topic_name):
                 return True
         return False
+
+    def _bucket_name(self, topic_name: str) -> str:
+        """Map a routed topic to the coarse weighting bucket."""
+        if not topic_name:
+            return "default"
+        return topic_group(topic_name) or topic_name
+
+    def _branch_weight(
+        self,
+        branch_name: str,
+        topic_predictions: list[tuple[str, float]],
+        base_weight: float,
+    ) -> float:
+        """Apply bucket-aware branch scaling derived from the routed topic."""
+        if not self.cfg.bucket_aware_weighting_enabled or not topic_predictions:
+            return base_weight
+        topic_name, probability = topic_predictions[0]
+        if probability <= 0.0:
+            return base_weight
+        bucket_name = self._bucket_name(topic_name)
+        if branch_name == "memory":
+            multiplier = _MEMORY_BUCKET_MULTIPLIERS.get(topic_name, _MEMORY_BUCKET_MULTIPLIERS.get(bucket_name, 1.0))
+        elif branch_name == "ocr":
+            multiplier = _OCR_BUCKET_MULTIPLIERS.get(topic_name, _OCR_BUCKET_MULTIPLIERS.get(bucket_name, 1.0))
+        else:
+            multiplier = _TOPIC_BUCKET_MULTIPLIERS.get(topic_name, _TOPIC_BUCKET_MULTIPLIERS.get(bucket_name, 1.0))
+        return base_weight * multiplier
+
+    def _bridge_query_variants(self, query: str, base_variants: list[str]) -> list[str]:
+        """Derive extra English question/answer variants from memory for RU and leak-like queries."""
+        artifacts = self.artifacts.memory_artifacts
+        if not self.cfg.query_bridge_enabled or artifacts is None or not artifacts.documents:
+            return []
+
+        field_name = "question_ru" if contains_cyrillic(query) else "question_en"
+        candidate_scores: dict[int, float] = {}
+        exact_indexes: set[int] = set()
+        fetch_limit = max(self.cfg.query_bridge_question_limit + self.cfg.query_bridge_answer_limit + 2, 4)
+
+        for variant in base_variants:
+            normalized = normalize_text(variant)
+            if not normalized:
+                continue
+            for index in artifacts.exact_question_lookup.get(normalized, []):
+                document_index = int(index)
+                exact_indexes.add(document_index)
+                candidate_scores[document_index] = max(candidate_scores.get(document_index, 0.0), 1.0)
+
+            for bm25 in (
+                artifacts.word_bm25_by_field.get(field_name),
+                artifacts.char_bm25_by_field.get(field_name),
+            ):
+                if bm25 is None:
+                    continue
+                for document_index, raw_score in bm25.top_k_search(variant, fetch_limit):
+                    index = int(document_index)
+                    document = artifacts.documents[index]
+                    document_text = self._memory_document_text(document, field_name)
+                    lexical_score = lexical_match_score(variant, document_text)
+                    guarded_score = max(float(raw_score), lexical_score) * self._memory_entity_guard_multiplier(variant, document)
+                    candidate_scores[index] = max(candidate_scores.get(index, 0.0), guarded_score)
+
+        if not candidate_scores:
+            return []
+
+        bridge_variants: list[str] = []
+        question_count = 0
+        answer_count = 0
+        ranked_indexes = sorted(candidate_scores, key=lambda index: candidate_scores[index], reverse=True)
+        for document_index in ranked_indexes:
+            score = candidate_scores[document_index]
+            if score < self.cfg.query_bridge_min_lexical_score and document_index not in exact_indexes:
+                continue
+            document = artifacts.documents[document_index]
+            english_question = normalize_text(document.question_en)
+            if (
+                english_question
+                and english_question not in base_variants
+                and english_question not in bridge_variants
+                and question_count < self.cfg.query_bridge_question_limit
+            ):
+                bridge_variants.append(english_question)
+                question_count += 1
+            answer_bridge = self._compact_answer_bridge(document.answer_en)
+            if (
+                answer_bridge
+                and answer_bridge not in base_variants
+                and answer_bridge not in bridge_variants
+                and answer_count < self.cfg.query_bridge_answer_limit
+            ):
+                bridge_variants.append(answer_bridge)
+                answer_count += 1
+            if (
+                question_count >= self.cfg.query_bridge_question_limit
+                and answer_count >= self.cfg.query_bridge_answer_limit
+            ):
+                break
+        return bridge_variants
+
+    def _compact_answer_bridge(self, answer_text: str) -> str:
+        """Trim answer bridge text so it stays query-like instead of becoming a paragraph."""
+        normalized = normalize_text(answer_text)
+        if not normalized:
+            return ""
+        words = normalized.split()
+        return " ".join(words[: self.cfg.query_bridge_answer_max_words])
 
     def _hybrid_scene_hits(
         self,
@@ -1395,7 +1699,7 @@ class SearchService:
 
         merged: dict[str, SearchHit] = {}
         scores: dict[str, float] = {}
-        pool_limit = max(self.cfg.candidate_limit, self.cfg.secondary_rerank_limit, self.cfg.top_k)
+        pool_limit = self._postprocess_pool_limit()
 
         for hits, branch_weight in ranked_lists:
             if branch_weight <= 0.0:
@@ -1424,6 +1728,14 @@ class SearchService:
             lexical_score=max(preferred.lexical_score, secondary.lexical_score),
             semantic_score=max(preferred.semantic_score, secondary.semantic_score),
             scene_score=max(preferred.scene_score, secondary.scene_score),
+            memory_question=preferred.memory_question or secondary.memory_question,
+            memory_answer=preferred.memory_answer or secondary.memory_answer,
+            memory_match_type=preferred.memory_match_type or secondary.memory_match_type,
+            ocr_text=preferred.ocr_text or secondary.ocr_text,
+            topic_name=preferred.topic_name or secondary.topic_name,
+            source_bucket=preferred.source_bucket or secondary.source_bucket,
+            segment_score=max(preferred.segment_score, secondary.segment_score),
+            learned_fusion_score=max(preferred.learned_fusion_score, secondary.learned_fusion_score),
         )
 
     def _merge_candidate_text(self, primary_text: str, secondary_text: str) -> str:
@@ -1483,7 +1795,7 @@ class SearchService:
         fused_scores: dict[str, float] = {}
         best_scores: dict[str, float] = {}
         best_variants: dict[str, str] = {}
-        pool_limit = max(self.cfg.scene_candidate_limit, self.cfg.candidate_limit, self.cfg.secondary_rerank_limit)
+        pool_limit = max(self.cfg.scene_candidate_limit, self._postprocess_pool_limit())
 
         for hits in ranked_lists:
             for rank, (item_id, raw_score, variant) in enumerate(hits[:pool_limit], start=1):
@@ -1519,11 +1831,12 @@ class SearchService:
 
             bonus = 0.0
             video_group = topic_group(video_topic)
+            topic_multiplier = self._branch_weight("topic", confident_predictions, 1.0)
             for topic_name, probability in confident_predictions:
                 if video_topic == topic_name:
-                    bonus += self.cfg.topic_prior_weight * probability
+                    bonus += topic_multiplier * self.cfg.topic_prior_weight * probability
                     if topic_name in SAFE_TOPICS:
-                        bonus += 0.5 * self.cfg.topic_prior_weight * probability
+                        bonus += 0.5 * topic_multiplier * self.cfg.topic_prior_weight * probability
                     continue
                 predicted_group = topic_group(topic_name)
                 if (
@@ -1532,8 +1845,12 @@ class SearchService:
                     and video_group == predicted_group
                     and predicted_group != "playing"
                 ):
-                    bonus += self.cfg.topic_group_prior_weight * probability
-            boosted_hits.append(replace(hit, score=hit.score + bonus) if bonus > 0.0 else hit)
+                    bonus += topic_multiplier * self.cfg.topic_group_prior_weight * probability
+            boosted_hits.append(
+                replace(hit, score=hit.score + bonus, topic_name=video_topic, source_bucket=self._bucket_name(video_topic))
+                if bonus > 0.0
+                else hit
+            )
         boosted_hits.sort(key=lambda item: item.score, reverse=True)
         return boosted_hits
 
@@ -1549,11 +1866,199 @@ class SearchService:
 
     def _query_variants(self, query: str) -> list[str]:
         """Build a small normalized query set for typo-tolerant retrieval."""
-        query_variants = generate_query_variants(query)[: self.cfg.query_variant_limit]
+        base_variants = generate_query_variants(query)[: self.cfg.query_variant_limit]
+        if not base_variants:
+            normalized_query = normalize_text(query)
+            base_variants = [normalized_query] if normalized_query else [query.strip()]
+
+        query_variants: list[str] = []
+        max_variants = self.cfg.query_variant_limit
+        if self.cfg.query_bridge_enabled:
+            max_variants += self.cfg.query_bridge_question_limit + self.cfg.query_bridge_answer_limit
+        for candidate in (*base_variants, *self._bridge_query_variants(query, base_variants)):
+            normalized = normalize_text(candidate)
+            if normalized and normalized not in query_variants:
+                query_variants.append(normalized)
+            if len(query_variants) >= max_variants:
+                break
         if query_variants:
             return query_variants
         normalized_query = normalize_text(query)
         return [normalized_query] if normalized_query else [query.strip()]
+
+    def _segment_aware_rerank(self, hits: list[SearchHit], query_variants: list[str]) -> list[SearchHit]:
+        """Refine and rescore candidates inside the strongest videos before final top-k."""
+        if not hits:
+            return []
+
+        selected_videos: list[str] = []
+        for hit in hits:
+            if hit.video_file not in selected_videos:
+                selected_videos.append(hit.video_file)
+            if len(selected_videos) >= self.cfg.segment_rerank_top_videos:
+                break
+        if not selected_videos:
+            return hits
+
+        support_hits = hits[: max(self.cfg.candidate_limit, self.cfg.segment_rerank_hits_per_video)]
+        reranked = list(hits)
+        candidate_indexes_by_video: defaultdict[str, list[int]] = defaultdict(list)
+        for index, hit in enumerate(hits):
+            if (
+                hit.video_file in selected_videos
+                and len(candidate_indexes_by_video[hit.video_file]) < self.cfg.segment_rerank_hits_per_video
+            ):
+                candidate_indexes_by_video[hit.video_file].append(index)
+
+        for video_file in selected_videos:
+            candidate_indexes = candidate_indexes_by_video.get(video_file, [])
+            if not candidate_indexes:
+                continue
+            refined_by_index: list[tuple[int, SearchHit, SearchHit]] = []
+            for index in candidate_indexes:
+                original_hit = hits[index]
+                refined_hit = self._refine_single_hit(
+                    original_hit,
+                    support_hits,
+                    query_variants,
+                    target_durations_sec=self.cfg.segment_rerank_target_durations_sec,
+                )
+                refined_by_index.append((index, original_hit, refined_hit))
+            ranked_candidates = sorted(refined_by_index, key=lambda item: item[2].segment_score, reverse=True)
+            best_index, best_original, best_refined = ranked_candidates[0]
+            second_best_score = ranked_candidates[1][2].segment_score if len(ranked_candidates) > 1 else 0.0
+            if best_refined.segment_score < self.cfg.segment_rerank_min_score:
+                continue
+            if (best_refined.segment_score - second_best_score) < self.cfg.segment_rerank_min_margin:
+                continue
+
+            video_anchor_score = max(original.score for _, original, _ in refined_by_index)
+            reranked[best_index] = replace(
+                best_refined,
+                score=video_anchor_score + (self.cfg.segment_rerank_weight * best_refined.segment_score),
+                base_rank_score=max(best_original.base_rank_score, best_refined.base_rank_score),
+            )
+            for index, original_hit, refined_hit in refined_by_index:
+                if index == best_index:
+                    continue
+                reranked[index] = replace(
+                    refined_hit,
+                    score=original_hit.score + (0.25 * self.cfg.segment_rerank_weight * refined_hit.segment_score),
+                    base_rank_score=max(original_hit.base_rank_score, refined_hit.base_rank_score),
+                )
+        reranked.sort(key=lambda item: item.score, reverse=True)
+        return reranked
+
+    def _apply_learned_fusion(
+        self,
+        query_variants: list[str],
+        topic_predictions: list[tuple[str, float]],
+        hits: list[SearchHit],
+    ) -> list[SearchHit]:
+        """Blend a lightweight learned evidence score with the current rank prior."""
+        rerank_pool = hits[: min(len(hits), self.cfg.learned_fusion_limit)]
+        if not rerank_pool:
+            return hits
+
+        feature_rows = [self._learned_fusion_feature_row(query_variants, topic_predictions, hit) for hit in rerank_pool]
+        learned_scores = predict_learned_fusion_scores(self.artifacts.learned_fusion_artifacts, feature_rows)
+        if len(learned_scores) != len(rerank_pool):
+            return hits
+
+        rank_denom = max(len(rerank_pool) - 1, 1)
+        reranked_hits: list[SearchHit] = []
+        for rank, (hit, learned_score) in enumerate(zip(rerank_pool, learned_scores, strict=False)):
+            base_score = 1.0 if len(rerank_pool) == 1 else 1.0 - (rank / rank_denom)
+            combined_score = (
+                self.cfg.learned_fusion_weight * learned_score
+                + (1.0 - self.cfg.learned_fusion_weight) * base_score
+            )
+            reranked_hits.append(
+                replace(
+                    hit,
+                    score=combined_score,
+                    base_rank_score=base_score,
+                    learned_fusion_score=learned_score,
+                )
+            )
+        reranked_hits.sort(key=lambda item: item.score, reverse=True)
+        return reranked_hits + hits[len(rerank_pool) :]
+
+    def _learned_fusion_feature_row(
+        self,
+        query_variants: list[str],
+        topic_predictions: list[tuple[str, float]],
+        hit: SearchHit,
+    ) -> dict[str, float]:
+        """Build candidate-level evidence features for learned fusion."""
+        fragment_text = self._rerank_document_text(hit)
+        fragment_lexical = (
+            max(lexical_match_score(variant, fragment_text) for variant in query_variants)
+            if fragment_text
+            else 0.0
+        )
+        memory_question_score = (
+            max(lexical_match_score(variant, hit.memory_question) for variant in query_variants) if hit.memory_question else 0.0
+        )
+        memory_answer_score = (
+            max(lexical_match_score(variant, hit.memory_answer) for variant in query_variants) if hit.memory_answer else 0.0
+        )
+        ocr_score = max(lexical_match_score(variant, hit.ocr_text) for variant in query_variants) if hit.ocr_text else 0.0
+        routed_topic = topic_predictions[0][0] if topic_predictions else ""
+        routed_probability = topic_predictions[0][1] if topic_predictions else 0.0
+        video_topic = hit.topic_name or (
+            self.artifacts.topic_router_artifacts.video_primary_topic.get(canonical_video_file(hit.video_file))
+            if self.artifacts.topic_router_artifacts is not None
+            else ""
+        )
+        topic_match = 1.0 if routed_topic and video_topic == routed_topic else 0.0
+        bucket_match = 1.0 if self._bucket_name(routed_topic) == self._bucket_name(video_topic) else 0.0
+        return {
+            "rank_score": hit.base_rank_score or hit.score,
+            "scene_score": hit.scene_score,
+            "semantic_score": hit.semantic_score,
+            "lexical_score": hit.lexical_score,
+            "cross_encoder_score": hit.cross_encoder_score,
+            "segment_score": hit.segment_score,
+            "duration_sec": hit.duration_sec,
+            "fragment_lexical": fragment_lexical,
+            "memory_question_score": memory_question_score,
+            "memory_answer_score": memory_answer_score,
+            "ocr_score": ocr_score,
+            "has_memory": 1.0 if hit.memory_question or hit.memory_answer else 0.0,
+            "has_ocr": 1.0 if hit.ocr_text else 0.0,
+            "memory_exact": 1.0 if hit.memory_match_type == "exact" else 0.0,
+            "memory_near": 1.0 if hit.memory_match_type.startswith("near_") else 0.0,
+            "topic_probability": routed_probability,
+            "topic_match": topic_match,
+            "bucket_match": bucket_match,
+        }
+
+    def build_learned_fusion_training_rows(
+        self,
+        query: str,
+        hits: list[SearchHit],
+        relevant_fragments: list[tuple[str, int, int]],
+    ) -> tuple[list[dict[str, float]], list[int], list[float]]:
+        """Create supervised rows for the lightweight learned fusion model."""
+        query_variants = self._query_variants(query)
+        topic_predictions = self._predict_topic_distribution(query)
+        relevant_videos = {canonical_video_file(video_file) for video_file, _, _ in relevant_fragments}
+
+        feature_rows: list[dict[str, float]] = []
+        labels: list[int] = []
+        sample_weights: list[float] = []
+        for hit in hits[: self.cfg.learned_fusion_training_limit]:
+            video_match = canonical_video_file(hit.video_file) in relevant_videos
+            max_iou = 0.0
+            for video_file, start_ms, end_ms in relevant_fragments:
+                if canonical_video_file(video_file) != canonical_video_file(hit.video_file):
+                    continue
+                max_iou = max(max_iou, interval_iou(hit.start_ms, hit.end_ms, start_ms, end_ms))
+            feature_rows.append(self._learned_fusion_feature_row(query_variants, topic_predictions, hit))
+            labels.append(1 if video_match else 0)
+            sample_weights.append(1.0 + max_iou + (1.0 if max_iou >= 0.5 else 0.0))
+        return feature_rows, labels, sample_weights
 
     def _secondary_rerank(
         self,
@@ -1590,12 +2095,22 @@ class SearchService:
                 fragment_vector = self.artifacts.fragment_text_vectors[fragment_index]
                 semantic_score = float(np.max(query_vectors @ fragment_vector))
             lexical_score = max(lexical_match_score(variant, fragment.fragment_text) for variant in query_variants)
+            evidence_score = max(
+                lexical_match_score(variant, hit.memory_question) if hit.memory_question else 0.0
+                for variant in query_variants
+            )
+            evidence_score = max(
+                evidence_score,
+                max(lexical_match_score(variant, hit.memory_answer) for variant in query_variants) if hit.memory_answer else 0.0,
+                max(lexical_match_score(variant, hit.ocr_text) for variant in query_variants) if hit.ocr_text else 0.0,
+            )
             base_score = 1.0 if len(rerank_pool) == 1 else 1.0 - (rank / rank_denom)
             score = (
                 self.cfg.secondary_base_weight * base_score
                 + self.cfg.secondary_scene_weight * scene_score
                 + self.cfg.secondary_dense_weight * semantic_score
                 + self.cfg.secondary_lexical_weight * lexical_score
+                + self.cfg.secondary_evidence_weight * evidence_score
             )
             reranked_hits.append(
                 replace(
@@ -1653,8 +2168,17 @@ class SearchService:
 
     def _rerank_document_text(self, hit: SearchHit) -> str:
         """Return the best available candidate text for pairwise reranking."""
+        parts: list[str] = []
         if hit.text:
-            return hit.text
+            parts.append(hit.text)
+        if hit.memory_question:
+            parts.append(f"MEMORY_Q: {hit.memory_question}")
+        if hit.memory_answer:
+            parts.append(f"MEMORY_A: {hit.memory_answer}")
+        if hit.ocr_text:
+            parts.append(f"OCR: {hit.ocr_text}")
+        if parts:
+            return self._merge_candidate_text("\n".join(parts[:1]), "\n".join(parts[1:]))
         fragment_index = self.artifacts.fragment_index_by_id.get(hit.fragment_id)
         if fragment_index is None:
             return ""

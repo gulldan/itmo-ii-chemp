@@ -226,6 +226,14 @@ class SearchHit:
         semantic_score: Optional dense similarity score from secondary reranking.
         lexical_score: Optional lexical similarity score from secondary reranking.
         cross_encoder_score: Optional score from an external pairwise reranker.
+        memory_question: Optional matched train question used as memory evidence.
+        memory_answer: Optional matched train answer used as bridge/rerank evidence.
+        memory_match_type: Optional memory fast-path label such as exact or near-duplicate.
+        ocr_text: Optional OCR evidence aligned with the fragment.
+        topic_name: Optional topic attached to the best supporting evidence.
+        source_bucket: Optional coarse bucket used by bucket-aware weighting.
+        segment_score: Optional segment-aware rerank score.
+        learned_fusion_score: Optional learned fusion score.
     """
 
     video_file: str
@@ -244,6 +252,14 @@ class SearchHit:
     semantic_score: float = 0.0
     lexical_score: float = 0.0
     cross_encoder_score: float = 0.0
+    memory_question: str = ""
+    memory_answer: str = ""
+    memory_match_type: str = ""
+    ocr_text: str = ""
+    topic_name: str = ""
+    source_bucket: str = ""
+    segment_score: float = 0.0
+    learned_fusion_score: float = 0.0
 
 
 def _resolve_path(base_dir: Path, value: object | None) -> str | None:

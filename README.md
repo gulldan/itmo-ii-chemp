@@ -5,15 +5,14 @@
 
 Решение создано в рамках [Master Hackathon ML 2026 — кейс OKKO](https://event.cu.ru/master-hackathon-ml2026).
 
-## Команда
+## Команда — Ленивые Голубцы
 
-| Участник | Роль |
-|---|---|
-| | |
-| | |
-| | |
-| | |
-| | |
+| Участник |
+|---|
+| Дмитрий Чекушкин |
+| Роман Громов |
+| Захар Ярославцев |
+| Карина Маронова |
 
 ## Результат
 
@@ -58,7 +57,7 @@ flowchart LR
 
 | Материал | Описание |
 |---|---|
-| [Презентация](presentation/pres_v3.pptx) | Финальная презентация проекта |
+| [Презентация (Figma)](https://www.figma.com/slides/8wj4mcow2tMVhW2Xe0rPCC/ii_itmo_hack?node-id=47-388) | Финальная презентация проекта |
 | [Видео-демо](presentation/itmo-okko-demo.webm) | Демонстрация работы интерфейса поиска |
 | [Интерактивное демо](demo/) | Веб-интерфейс в стиле okko.tv ([инструкция запуска](demo/README.md)) |
 | [Исследование данных (EDA)](eda/REPORT.md) | Анализ датасета: 27 тематик, 4466 фрагментов, статистика и рекомендации |
@@ -87,6 +86,14 @@ flowchart LR
 - `eval retrieval done = 300.96s` на `1892` train queries
 - одноразовая пересборка richer memory artifacts поверх старого индекса: `176.80s`
 - это небольшой внутрисемейный прирост над текущим best-контуром (`0.42715 -> 0.42847`), но LB для этого refactor-прогона ещё не зафиксирован
+
+Следующий retrieval-batch уже внедрён в код, но ещё не промерен:
+
+- `near-duplicate fast-path + stronger travel entity guard`
+- `RU->EN dual-query + answer-bridge enrichment через memory`
+- `evidence-aware secondary rerank + optional learned fusion`
+- `segment-aware rerank inside top routed videos`
+- `bucket-aware memory/OCR/topic weighting`
 
 ## Быстрый старт
 

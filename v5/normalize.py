@@ -7,6 +7,7 @@ import unicodedata
 
 _SPACE_RE = re.compile(r"\s+")
 _WORD_RE = re.compile(r"[\w]+", re.UNICODE)
+_CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
 
 _EN_TO_RU = str.maketrans(
     {
@@ -86,3 +87,8 @@ def generate_query_variants(query: str) -> list[str]:
         if normalized and normalized not in variants:
             variants.append(normalized)
     return variants
+
+
+def contains_cyrillic(text: str) -> bool:
+    """Return whether the text contains at least one Cyrillic character."""
+    return bool(_CYRILLIC_RE.search(text))

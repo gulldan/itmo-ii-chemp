@@ -35,6 +35,7 @@ class MemoryDocument:
     answer_en: str = ""
     question_answer_text: str = ""
     text: str = ""
+    intervals_ms: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass
@@ -234,6 +235,15 @@ def _build_memory_documents(examples: list[TrainQaExample]) -> list[MemoryDocume
         text = _compose_memory_text(first)
         if not text:
             continue
+        intervals_ms = tuple(
+            sorted(
+                {
+                    (example.start_ms, example.end_ms)
+                    for example in group_examples
+                    if example.end_ms > example.start_ms
+                }
+            )
+        )
         documents.append(
             MemoryDocument(
                 document_id=f"{question_id}:{video_id}",
@@ -245,6 +255,7 @@ def _build_memory_documents(examples: list[TrainQaExample]) -> list[MemoryDocume
                 answer_en=first.answer_en.strip(),
                 question_answer_text=question_answer_text,
                 text=text,
+                intervals_ms=intervals_ms,
             )
         )
     return documents
@@ -304,6 +315,8 @@ def _upgrade_memory_artifacts(artifacts: MemoryArtifacts) -> None:
             object.__setattr__(document, "answer_en", "")
         if not hasattr(document, "question_answer_text"):
             object.__setattr__(document, "question_answer_text", str(getattr(document, "text", "")))
+        if not hasattr(document, "intervals_ms"):
+            object.__setattr__(document, "intervals_ms", ())
 
     if not hasattr(artifacts, "dense_vectors_by_field"):
         legacy_vectors = getattr(artifacts, "dense_vectors", np.zeros((len(artifacts.documents), 0), dtype=np.float32))

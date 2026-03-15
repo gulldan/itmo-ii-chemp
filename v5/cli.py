@@ -87,7 +87,24 @@ def _build_or_load_pipeline(args: argparse.Namespace) -> Pipeline:
     ocr_lexical = getattr(args, "ocr_lexical", None)
     if ocr_lexical is not None:
         cfg.ocr_lexical_enabled = ocr_lexical
+    query_bridge = getattr(args, "query_bridge", None)
+    if query_bridge is not None:
+        cfg.query_bridge_enabled = query_bridge
+    bucket_aware_weighting = getattr(args, "bucket_aware_weighting", None)
+    if bucket_aware_weighting is not None:
+        cfg.bucket_aware_weighting_enabled = bucket_aware_weighting
+    segment_rerank = getattr(args, "segment_rerank", None)
+    if segment_rerank is not None:
+        cfg.segment_rerank_enabled = segment_rerank
+    learned_fusion = getattr(args, "learned_fusion", None)
+    if learned_fusion is not None:
+        cfg.learned_fusion_enabled = learned_fusion
     cfg.memory_ground_truth_path = getattr(args, "memory_ground_truth", cfg.memory_ground_truth_path)
+    cfg.learned_fusion_ground_truth_path = getattr(
+        args,
+        "learned_fusion_ground_truth",
+        cfg.learned_fusion_ground_truth_path,
+    )
     cfg.ocr_results_path = getattr(args, "ocr_results", cfg.ocr_results_path)
     cfg.show_progress = not getattr(args, "no_progress", False)
     cfg.trace_search_logging = getattr(args, "trace_search", cfg.trace_search_logging)
@@ -122,6 +139,12 @@ def _build_or_load_pipeline(args: argparse.Namespace) -> Pipeline:
         cfg.cross_encoder_rerank_weight = args.cross_encoder_rerank_weight
     if getattr(args, "cross_encoder_rerank_instruction", None):
         cfg.cross_encoder_rerank_instruction = args.cross_encoder_rerank_instruction
+    if getattr(args, "learned_fusion_limit", None):
+        cfg.learned_fusion_limit = args.learned_fusion_limit
+    if getattr(args, "learned_fusion_training_limit", None):
+        cfg.learned_fusion_training_limit = args.learned_fusion_training_limit
+    if getattr(args, "learned_fusion_weight", None):
+        cfg.learned_fusion_weight = args.learned_fusion_weight
     if getattr(args, "qdrant_path", None):
         cfg.qdrant_path = args.qdrant_path
 
@@ -153,6 +176,7 @@ def _cmd_search(args: argparse.Namespace) -> None:
         top_k=args.top_k,
         use_secondary_rerank=getattr(args, "secondary_rerank", None),
         use_cross_encoder_rerank=getattr(args, "cross_encoder_rerank", None),
+        use_learned_fusion=getattr(args, "learned_fusion", None),
     )
     logger.info("search done: {:.4f}s, {} hits", time.perf_counter() - t0, len(hits))
     for rank, hit in enumerate(hits, start=1):
@@ -175,6 +199,7 @@ def _cmd_submit(args: argparse.Namespace) -> None:
             top_k=top_k,
             use_secondary_rerank=getattr(args, "secondary_rerank", None),
             use_cross_encoder_rerank=getattr(args, "cross_encoder_rerank", None),
+            use_learned_fusion=getattr(args, "learned_fusion", None),
         ),
         top_k=args.top_k,
         time_unit=args.time_unit,
@@ -199,6 +224,7 @@ def _cmd_eval(args: argparse.Namespace) -> None:
             top_k=args.top_k,
             use_secondary_rerank=getattr(args, "secondary_rerank", None),
             use_cross_encoder_rerank=getattr(args, "cross_encoder_rerank", None),
+            use_learned_fusion=getattr(args, "learned_fusion", None),
         )
         for judgement in tqdm(
             ground_truth,
@@ -226,6 +252,7 @@ def _cmd_validate(args: argparse.Namespace) -> None:
             top_k=top_k,
             use_secondary_rerank=use_rerank,
             use_cross_encoder_rerank=getattr(args, "cross_encoder_rerank", None),
+            use_learned_fusion=getattr(args, "learned_fusion", None),
         )
 
     known_lb = args.leaderboard_score
@@ -405,16 +432,46 @@ def build_parser() -> argparse.ArgumentParser:
             help="Enable or disable the soft topic prior derived from the memory branch",
         )
         subparser.add_argument(
+            "--query-bridge",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable memory-derived RU->EN and answer bridge query expansion",
+        )
+        subparser.add_argument(
+            "--bucket-aware-weighting",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable topic-bucket-specific weighting for memory/OCR/topic priors",
+        )
+        subparser.add_argument(
             "--ocr-lexical",
             action=argparse.BooleanOptionalAction,
             default=None,
             help="Enable or disable OCR-only lexical fragment retrieval",
         )
         subparser.add_argument(
+            "--segment-rerank",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable transcript-segment-aware reranking before final top-k selection",
+        )
+        subparser.add_argument(
+            "--learned-fusion",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Enable or disable the lightweight learned evidence fusion layer",
+        )
+        subparser.add_argument(
             "--memory-ground-truth",
             type=str,
             default=defaults.memory_ground_truth_path,
             help="Optional train QA file for the memory retriever; defaults to corpus_root/train/train_qa.csv",
+        )
+        subparser.add_argument(
+            "--learned-fusion-ground-truth",
+            type=str,
+            default=defaults.learned_fusion_ground_truth_path,
+            help="Optional train QA file for fitting learned fusion; defaults to the memory/train QA path",
         )
         subparser.add_argument(
             "--ocr-results",
@@ -620,6 +677,24 @@ def build_parser() -> argparse.ArgumentParser:
             type=float,
             default=defaults.cross_encoder_rerank_weight,
             help="Blend weight of the cross-encoder score over the shortlist rank prior",
+        )
+        subparser.add_argument(
+            "--learned-fusion-limit",
+            type=int,
+            default=defaults.learned_fusion_limit,
+            help="Number of candidates rescored by learned fusion",
+        )
+        subparser.add_argument(
+            "--learned-fusion-training-limit",
+            type=int,
+            default=defaults.learned_fusion_training_limit,
+            help="Candidates collected per train query while fitting learned fusion",
+        )
+        subparser.add_argument(
+            "--learned-fusion-weight",
+            type=float,
+            default=defaults.learned_fusion_weight,
+            help="Blend weight of the learned fusion score over the shortlist rank prior",
         )
         subparser.add_argument(
             "--cross-encoder-rerank-instruction",

@@ -23,10 +23,11 @@ from v5.auxiliary_retrieval import (
     prepare_ocr_artifacts_runtime,
 )
 from v5.config import Config, resolve_visual_frame_cache_dir
-from v5.contracts import FragmentRecord, SceneRecord, SearchHit, canonical_video_file, load_corpus
+from v5.contracts import FragmentRecord, SceneRecord, SearchHit, canonical_video_file, load_corpus, load_ground_truth
 from v5.fragment_builder import FragmentBuilder
 from v5.index_store import build_index
 from v5.keyframes import extract_fragment_keyframes
+from v5.learned_fusion import LearnedFusionArtifacts, fit_learned_fusion
 from v5.persistence import load_index, save_index
 from v5.reranker import QwenReranker
 from v5.search_runtime import SearchArtifacts, SearchService
@@ -56,6 +57,7 @@ class Pipeline:
         self.memory_artifacts: MemoryArtifacts | None = None
         self.topic_router_artifacts: TopicRouterArtifacts | None = None
         self.ocr_artifacts: OcrArtifacts | None = None
+        self.learned_fusion_artifacts: LearnedFusionArtifacts | None = None
         self._scene_index_by_id: dict[str, int] = {}
         self._fragment_index_by_id: dict[str, int] = {}
         self._fragment_indexes_by_scene_id: dict[str, list[int]] = {}
@@ -92,6 +94,7 @@ class Pipeline:
             pipe.memory_artifacts,
             pipe.topic_router_artifacts,
             pipe.ocr_artifacts,
+            pipe.learned_fusion_artifacts,
         ) = load_index(path)
         pipe._rebuild_state()
         pipe._ensure_sparse_indices()
@@ -227,6 +230,7 @@ class Pipeline:
                 memory_artifacts=self.memory_artifacts,
                 topic_router_artifacts=self.topic_router_artifacts,
                 ocr_artifacts=self.ocr_artifacts,
+                learned_fusion_artifacts=self.learned_fusion_artifacts,
                 scene_index_by_id=self._scene_index_by_id,
                 fragment_index_by_id=self._fragment_index_by_id,
                 fragment_indexes_by_scene_id=self._fragment_indexes_by_scene_id,
@@ -324,6 +328,10 @@ class Pipeline:
         """Build optional memory/OCR branches lazily when enabled by config."""
         rebuilt = False
         shared_ground_truth_path = discover_memory_ground_truth_path(self.cfg.corpus_root, self.cfg.memory_ground_truth_path)
+        learned_fusion_ground_truth_path = discover_memory_ground_truth_path(
+            self.cfg.corpus_root,
+            self.cfg.learned_fusion_ground_truth_path or self.cfg.memory_ground_truth_path,
+        )
         if self.cfg.memory_retriever_enabled and self.memory_artifacts is None:
             memory_path = shared_ground_truth_path
             if self.cfg.memory_ground_truth_path and memory_path is None:
@@ -373,6 +381,66 @@ class Pipeline:
                 rebuilt = self.ocr_artifacts is not None or rebuilt
             else:
                 logger.warning("ocr lexical branch enabled but no OCR results parquet was found; branch is skipped")
+
+        if self.cfg.learned_fusion_enabled and self.learned_fusion_artifacts is None:
+            if self.cfg.learned_fusion_ground_truth_path and learned_fusion_ground_truth_path is None:
+                msg = f"Learned fusion train file does not exist: {self.cfg.learned_fusion_ground_truth_path}"
+                raise FileNotFoundError(msg)
+            if learned_fusion_ground_truth_path is not None:
+                self._ensure_text_encoder()
+                if self.text_encoder is None:
+                    msg = "Failed to initialize text encoder for learned fusion."
+                    raise RuntimeError(msg)
+                if self.cfg.cross_encoder_rerank_enabled:
+                    self._ensure_reranker()
+                if self.search_service is None:
+                    self._refresh_search_service()
+                if self.search_service is None:
+                    msg = "Search service is not initialized for learned fusion training."
+                    raise RuntimeError(msg)
+
+                t0 = time.perf_counter()
+                judgements = load_ground_truth(learned_fusion_ground_truth_path)
+                feature_rows: list[dict[str, float]] = []
+                labels: list[int] = []
+                sample_weights: list[float] = []
+                iterator = tqdm(
+                    judgements,
+                    desc="train learned fusion",
+                    unit="query",
+                    disable=not self.cfg.show_progress,
+                )
+                training_limit = max(self.cfg.learned_fusion_training_limit, self.cfg.candidate_limit)
+                for judgement in iterator:
+                    hits = self.search_service.search(
+                        judgement.query,
+                        self.text_encoder,
+                        top_k=training_limit,
+                        use_secondary_rerank=self.cfg.secondary_rerank_enabled,
+                        reranker=self.reranker,
+                        use_cross_encoder_rerank=self.cfg.cross_encoder_rerank_enabled,
+                        use_learned_fusion=False,
+                    )
+                    rows, row_labels, row_weights = self.search_service.build_learned_fusion_training_rows(
+                        judgement.query,
+                        hits,
+                        [
+                            (fragment.video_file, fragment.start_ms, fragment.end_ms)
+                            for fragment in judgement.relevant_fragments
+                        ],
+                    )
+                    feature_rows.extend(rows)
+                    labels.extend(row_labels)
+                    sample_weights.extend(row_weights)
+                self.learned_fusion_artifacts = fit_learned_fusion(
+                    feature_rows,
+                    labels,
+                    sample_weights=sample_weights,
+                )
+                logger.info("learned fusion build: {:.2f}s", time.perf_counter() - t0)
+                rebuilt = self.learned_fusion_artifacts is not None or rebuilt
+            else:
+                logger.warning("learned fusion enabled but no train QA file was found; branch is skipped")
 
         if rebuilt:
             self._refresh_search_service()
@@ -569,6 +637,7 @@ class Pipeline:
             self.memory_artifacts,
             self.topic_router_artifacts,
             self.ocr_artifacts,
+            self.learned_fusion_artifacts,
             path,
         )
         logger.info("pipeline save_index: {:.2f}s -> {}", time.perf_counter() - t0, path)
@@ -579,6 +648,7 @@ class Pipeline:
         top_k: int | None = None,
         use_secondary_rerank: bool | None = None,
         use_cross_encoder_rerank: bool | None = None,
+        use_learned_fusion: bool | None = None,
     ) -> list[SearchHit]:
         """Search the corpus and return top fragments in submission-ready format.
 
@@ -587,6 +657,7 @@ class Pipeline:
             top_k: Optional override for the number of returned hits.
             use_secondary_rerank: Optional override for the lightweight reranker.
             use_cross_encoder_rerank: Optional override for the Qwen cross-encoder reranker.
+            use_learned_fusion: Optional override for the lightweight learned fusion layer.
 
         Returns:
             Ranked fragment hits ready for submission or evaluation.
@@ -617,6 +688,7 @@ class Pipeline:
             use_secondary_rerank=use_secondary_rerank,
             reranker=self.reranker,
             use_cross_encoder_rerank=use_cross_encoder_rerank,
+            use_learned_fusion=use_learned_fusion,
         )
         if self.cfg.trace_search_logging:
             logger.info(

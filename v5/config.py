@@ -88,13 +88,23 @@ class Config:
         memory_near_duplicate_weight: Extra weight of the near-duplicate memory fast path.
         memory_near_duplicate_threshold: Lexical threshold for promoting near-duplicate memory matches.
         memory_entity_guard_penalty: Multiplicative penalty applied to entity-mismatched travel memory hits.
+        memory_fast_path_enabled: Whether exact/near memory hits should receive an additional video prior boost.
+        memory_fast_path_exact_multiplier: Score multiplier for exact duplicated train questions.
+        memory_fast_path_near_multiplier: Score multiplier for near-duplicate train questions.
         memory_video_prior_weight: Weight of the aggregated video prior when localizing memory-selected videos.
         memory_localizer_weight: Weight of the fragment localizer score inside memory-selected videos.
+        memory_interval_prior_weight: Extra localizer bonus from train-QA timestamp overlap during memory fast paths.
+        query_bridge_enabled: Whether to add memory-derived RU->EN / answer bridge query variants.
+        query_bridge_question_limit: Maximum number of memory-derived English question variants.
+        query_bridge_answer_limit: Maximum number of memory-derived answer bridge variants.
+        query_bridge_min_lexical_score: Minimum lexical score required before adding a bridge variant.
+        query_bridge_answer_max_words: Max number of words retained from answer bridge text.
         topic_prior_enabled: Whether to boost candidates from the top memory-predicted topic.
         topic_prior_weight: Additive bonus scale applied to videos matching the predicted topic.
         topic_prior_min_confidence: Minimum normalized topic confidence needed before applying a boost.
         topic_prior_top_k: Number of router predictions considered by the topic prior.
         topic_group_prior_weight: Additive bonus for matching the coarse group of a routed topic.
+        bucket_aware_weighting_enabled: Whether to vary memory/OCR/topic weights by the routed topic bucket.
         ocr_lexical_enabled: Whether to add OCR-only lexical fragment retrieval from a prepared parquet file.
         ocr_results_path: Optional OCR results parquet path.
         ocr_candidate_limit: Candidate pool size produced by the OCR lexical branch.
@@ -148,6 +158,7 @@ class Config:
         secondary_scene_weight: Weight of the scene-level semantic feature.
         secondary_dense_weight: Weight of the dense similarity feature.
         secondary_lexical_weight: Weight of the lexical similarity feature.
+        secondary_evidence_weight: Weight of explicit memory/OCR evidence lexical features.
         cross_encoder_rerank_enabled: Whether to run a heavy pairwise reranker after candidate prefiltering.
         cross_encoder_rerank_model_name: Model name or local path for the cross-encoder reranker.
         cross_encoder_rerank_limit: Number of candidates rescored by the cross-encoder.
@@ -175,6 +186,18 @@ class Config:
         local_refinement_anchor_weight: Weight of staying aligned with the original anchor.
         local_refinement_shift_penalty: Penalty for moving too far from the anchor midpoint.
         local_refinement_lexical_weight: Lightweight lexical tie-breaker inside local refinement.
+        segment_rerank_enabled: Whether to apply transcript-segment-aware reranking before final top-k selection.
+        segment_rerank_top_videos: Number of leading videos eligible for segment-aware reranking.
+        segment_rerank_hits_per_video: Number of candidate hits reranked inside each selected video.
+        segment_rerank_weight: Weight of the segment-aware score over the fused rank prior.
+        segment_rerank_target_durations_sec: Segment durations explored by the video-level segment reranker.
+        segment_rerank_min_score: Minimum best segment score required before rewriting the video order.
+        segment_rerank_min_margin: Minimum gap between the best and runner-up segment scores before reranking.
+        learned_fusion_enabled: Whether to train and apply a lightweight learned fusion layer.
+        learned_fusion_ground_truth_path: Optional train QA file used to fit learned fusion.
+        learned_fusion_limit: Number of candidates rescored by learned fusion at query time.
+        learned_fusion_training_limit: Number of candidates collected per train query for fitting.
+        learned_fusion_weight: Blend weight of the learned fusion score over the rank prior.
         dedupe_iou_threshold: IoU threshold used to collapse overlapping hits.
         dedupe_containment_threshold: Containment threshold for nested-window suppression.
         dedupe_midpoint_sec: Midpoint distance threshold for near-identical window suppression.
@@ -214,13 +237,23 @@ class Config:
     memory_near_duplicate_weight: float = 0.75
     memory_near_duplicate_threshold: float = 0.86
     memory_entity_guard_penalty: float = 0.2
+    memory_fast_path_enabled: bool = True
+    memory_fast_path_exact_multiplier: float = 2.5
+    memory_fast_path_near_multiplier: float = 1.75
     memory_video_prior_weight: float = 0.65
     memory_localizer_weight: float = 0.35
+    memory_interval_prior_weight: float = 0.22
+    query_bridge_enabled: bool = True
+    query_bridge_question_limit: int = 2
+    query_bridge_answer_limit: int = 1
+    query_bridge_min_lexical_score: float = 0.55
+    query_bridge_answer_max_words: int = 14
     topic_prior_enabled: bool = False
     topic_prior_weight: float = 0.5
     topic_prior_min_confidence: float = 0.4
     topic_prior_top_k: int = 2
     topic_group_prior_weight: float = 0.14
+    bucket_aware_weighting_enabled: bool = True
     ocr_lexical_enabled: bool = False
     ocr_results_path: str | None = None
     ocr_candidate_limit: int = 24
@@ -280,6 +313,7 @@ class Config:
     secondary_scene_weight: float = 0.15
     secondary_dense_weight: float = 0.25
     secondary_lexical_weight: float = 0.15
+    secondary_evidence_weight: float = 0.12
     cross_encoder_rerank_enabled: bool = False
     cross_encoder_rerank_model_name: str = "Qwen/Qwen3-Reranker-0.6B"
     cross_encoder_rerank_limit: int = 16
@@ -308,6 +342,18 @@ class Config:
     local_refinement_anchor_weight: float = 0.4
     local_refinement_shift_penalty: float = 0.2
     local_refinement_lexical_weight: float = 0.1
+    segment_rerank_enabled: bool = True
+    segment_rerank_top_videos: int = 8
+    segment_rerank_hits_per_video: int = 4
+    segment_rerank_weight: float = 0.12
+    segment_rerank_target_durations_sec: tuple[float, ...] = (15.0, 30.0, 45.0, 60.0, 90.0, 120.0)
+    segment_rerank_min_score: float = 0.45
+    segment_rerank_min_margin: float = 0.04
+    learned_fusion_enabled: bool = False
+    learned_fusion_ground_truth_path: str | None = None
+    learned_fusion_limit: int = 24
+    learned_fusion_training_limit: int = 24
+    learned_fusion_weight: float = 0.55
     dedupe_iou_threshold: float = 0.4
     dedupe_containment_threshold: float = 0.8
     dedupe_midpoint_sec: float = 10.0

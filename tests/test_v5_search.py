@@ -66,6 +66,7 @@ def _empty_artifacts() -> SearchArtifacts:
         memory_artifacts=None,
         topic_router_artifacts=None,
         ocr_artifacts=None,
+        learned_fusion_artifacts=None,
         scene_index_by_id={},
         fragment_index_by_id={},
         fragment_indexes_by_scene_id={},
@@ -114,6 +115,7 @@ def test_scene_then_fragment_search_can_promote_video_level_match() -> None:
         memory_artifacts=None,
         topic_router_artifacts=None,
         ocr_artifacts=None,
+        learned_fusion_artifacts=None,
         scene_index_by_id={"s1": 0, "s2": 1},
         fragment_index_by_id={"f1": 0, "f2": 1},
         fragment_indexes_by_scene_id={"s1": [0], "s2": [1]},
@@ -203,6 +205,7 @@ def test_scene_then_fragment_search_works_without_fragment_dense_vectors() -> No
         memory_artifacts=None,
         topic_router_artifacts=None,
         ocr_artifacts=None,
+        learned_fusion_artifacts=None,
         scene_index_by_id={"s1": 0, "s2": 1},
         fragment_index_by_id={"f1": 0, "f2": 1, "f3": 2},
         fragment_indexes_by_scene_id={"s1": [0, 1], "s2": [2]},
@@ -254,6 +257,7 @@ def test_search_caps_results_per_video() -> None:
         memory_artifacts=None,
         topic_router_artifacts=None,
         ocr_artifacts=None,
+        learned_fusion_artifacts=None,
         scene_index_by_id={"s1": 0},
         fragment_index_by_id={"f1": 0, "f2": 1, "f3": 2},
         fragment_indexes_by_scene_id={"s1": [0, 1, 2]},
@@ -306,6 +310,7 @@ def test_search_suppresses_same_video_near_duplicates_by_midpoint() -> None:
         memory_artifacts=None,
         topic_router_artifacts=None,
         ocr_artifacts=None,
+        learned_fusion_artifacts=None,
         scene_index_by_id={"s1": 0, "s2": 1},
         fragment_index_by_id={"f1": 0, "f2": 1, "f3": 2},
         fragment_indexes_by_scene_id={"s1": [0, 1], "s2": [2]},
@@ -387,6 +392,7 @@ def test_visual_branch_can_add_one_residual_hit_without_overwriting_text_anchor(
         memory_artifacts=None,
         topic_router_artifacts=None,
         ocr_artifacts=None,
+        learned_fusion_artifacts=None,
         scene_index_by_id={"s1": 0, "s2": 1},
         fragment_index_by_id={"f1": 0, "f2": 1},
         fragment_indexes_by_scene_id={"s1": [0], "s2": [1]},
@@ -465,6 +471,7 @@ def test_memory_retriever_localizes_top_video_and_returns_topic_scores() -> None
         ),
         topic_router_artifacts=None,
         ocr_artifacts=None,
+        learned_fusion_artifacts=None,
         scene_index_by_id={},
         fragment_index_by_id={"fa": 0, "fb": 1},
         fragment_indexes_by_scene_id={},
@@ -488,6 +495,105 @@ def test_memory_retriever_localizes_top_video_and_returns_topic_scores() -> None
     assert hits[0].fragment_id == "fa"
     assert max(topic_scores.items(), key=lambda item: item[1])[0] == "learn-urdu"
     assert "MEMORY: Q: alpha memory | A: answer alpha" in hits[0].text
+
+
+def test_memory_interval_guidance_promotes_train_aligned_segment() -> None:
+    fragments = [
+        FragmentRecord(fragment_id="fa", scene_id="sa", video_file="a.mp4", start_ms=0, end_ms=60_000, text="alpha memory"),
+        FragmentRecord(
+            fragment_id="fb",
+            scene_id="sa",
+            video_file="a.mp4",
+            start_ms=60_000,
+            end_ms=120_000,
+            text="alpha memory",
+        ),
+    ]
+    scenes = [
+        SceneRecord(
+            scene_id="sa",
+            title_id="a",
+            video_file="a.mp4",
+            start_ms=0,
+            end_ms=120_000,
+            subtitle_text="alpha memory",
+            transcript_entries=[
+                SubtitleEntry(start_ms=0, end_ms=60_000, text="alpha early"),
+                SubtitleEntry(start_ms=60_000, end_ms=90_000, text="alpha target"),
+                SubtitleEntry(start_ms=90_000, end_ms=120_000, text="alpha tail"),
+            ],
+        )
+    ]
+    memory_docs = [
+        MemoryDocument(
+            document_id="q1:a",
+            question_id="q1",
+            topic="learn-urdu",
+            video_id="a",
+            question_en="alpha memory",
+            answer_en="answer alpha",
+            question_answer_text="alpha memory answer alpha",
+            text="alpha memory answer alpha",
+            intervals_ms=((60_000, 90_000),),
+        )
+    ]
+    identical_vectors = np.asarray([[1.0, 0.0], [1.0, 0.0]], dtype=np.float32)
+    memory_vectors = {"question_en": np.asarray([[1.0, 0.0]], dtype=np.float32)}
+    memory_word = SparseBM25(word_tokenizer)
+    memory_word.fit(["alpha memory"])
+    memory_char = SparseBM25(char_trigram_tokenizer)
+    memory_char.fit(["alpha memory"])
+    word_bm25 = SparseBM25(word_tokenizer)
+    word_bm25.fit(["alpha memory", "alpha memory"])
+    char_bm25 = SparseBM25(char_trigram_tokenizer)
+    char_bm25.fit(["alpha memory", "alpha memory"])
+    artifacts = SearchArtifacts(
+        qdrant=None,
+        word_bm25=word_bm25,
+        char_bm25=char_bm25,
+        scene_word_bm25=SparseBM25(word_tokenizer),
+        scene_char_bm25=SparseBM25(char_trigram_tokenizer),
+        scenes=scenes,
+        fragments=fragments,
+        scene_text_vectors=np.array([], dtype=np.float32),
+        fragment_text_vectors=identical_vectors,
+        fragment_visual_vectors=np.array([], dtype=np.float32),
+        memory_artifacts=MemoryArtifacts(
+            documents=memory_docs,
+            dense_vectors_by_field=memory_vectors,
+            word_bm25_by_field={"question_en": memory_word},
+            char_bm25_by_field={"question_en": memory_char},
+            exact_question_lookup={"alpha memory": [0]},
+            video_primary_topic={"a": "learn-urdu"},
+        ),
+        topic_router_artifacts=None,
+        ocr_artifacts=None,
+        learned_fusion_artifacts=None,
+        scene_index_by_id={"sa": 0},
+        fragment_index_by_id={"fa": 0, "fb": 1},
+        fragment_indexes_by_scene_id={"sa": [0, 1]},
+        fragment_indexes_by_video_id={"a": [0, 1]},
+    )
+    cfg = Config(
+        memory_retriever_enabled=True,
+        memory_candidate_limit=4,
+        memory_video_limit=1,
+        memory_fragment_limit=1,
+        memory_interval_prior_weight=0.4,
+    )
+    service = SearchService(cfg, artifacts)
+
+    hits, _ = service._memory_fragment_hits(  # noqa: SLF001
+        ["alpha memory"],
+        np.asarray([[1.0, 0.0]], dtype=np.float32),
+        1,
+        topic_predictions=[],
+    )
+
+    assert hits[0].fragment_id == "fb"
+    assert hits[0].start_ms == 60_000
+    assert hits[0].end_ms == 90_000
+    assert "alpha target" in hits[0].text
 
 
 def test_topic_prior_boosts_hits_from_top_predicted_topic() -> None:
@@ -604,6 +710,7 @@ def test_ocr_fragment_hits_use_ocr_text_without_dense_embeddings() -> None:
         memory_artifacts=None,
         topic_router_artifacts=None,
         ocr_artifacts=ocr_artifacts,
+        learned_fusion_artifacts=None,
         scene_index_by_id={},
         fragment_index_by_id={"f1": 0, "f2": 1},
         fragment_indexes_by_scene_id={},
@@ -706,6 +813,84 @@ def test_local_refinement_can_snap_anchor_to_supported_transcript_boundaries() -
 
     assert refined[0].start_ms == 10_000
     assert refined[0].end_ms == 55_000
+
+
+def test_segment_aware_rerank_can_promote_video_with_better_localized_segment() -> None:
+    scene_a = SceneRecord(
+        scene_id="sa",
+        title_id="a",
+        video_file="a.mp4",
+        start_ms=0,
+        end_ms=120_000,
+        subtitle_text="noise alpha alpha target noise",
+        transcript_entries=[
+            SubtitleEntry(start_ms=0, end_ms=20_000, text="noise"),
+            SubtitleEntry(start_ms=20_000, end_ms=35_000, text="alpha"),
+            SubtitleEntry(start_ms=35_000, end_ms=50_000, text="alpha"),
+            SubtitleEntry(start_ms=50_000, end_ms=65_000, text="target alpha"),
+            SubtitleEntry(start_ms=65_000, end_ms=120_000, text="noise"),
+        ],
+    )
+    scene_b = SceneRecord(
+        scene_id="sb",
+        title_id="b",
+        video_file="b.mp4",
+        start_ms=0,
+        end_ms=120_000,
+        subtitle_text="alpha noise alpha noise",
+        transcript_entries=[
+            SubtitleEntry(start_ms=0, end_ms=30_000, text="alpha"),
+            SubtitleEntry(start_ms=30_000, end_ms=60_000, text="noise"),
+            SubtitleEntry(start_ms=60_000, end_ms=90_000, text="alpha"),
+            SubtitleEntry(start_ms=90_000, end_ms=120_000, text="noise"),
+        ],
+    )
+    artifacts = _empty_artifacts()
+    artifacts.scenes = [scene_a, scene_b]
+    artifacts.scene_index_by_id = {"sa": 0, "sb": 1}
+    service = SearchService(
+        Config(
+            segment_rerank_enabled=True,
+            segment_rerank_top_videos=2,
+            segment_rerank_hits_per_video=1,
+            segment_rerank_weight=0.8,
+            segment_rerank_min_score=0.2,
+            segment_rerank_min_margin=0.0,
+            segment_rerank_target_durations_sec=(15.0, 30.0),
+            local_refinement_radius_sec=30.0,
+            local_refinement_support_limit=2,
+            local_refinement_lexical_weight=0.2,
+        ),
+        artifacts,
+    )
+    hits = [
+        SearchHit(
+            video_file="b.mp4",
+            scene_id="sb",
+            start_ms=0,
+            end_ms=60_000,
+            score=1.0,
+            fragment_id="b1",
+            text="alpha noise alpha noise",
+            duration_sec=60.0,
+        ),
+        SearchHit(
+            video_file="a.mp4",
+            scene_id="sa",
+            start_ms=0,
+            end_ms=60_000,
+            score=0.95,
+            fragment_id="a1",
+            text="noise alpha alpha target",
+            duration_sec=60.0,
+        ),
+    ]
+
+    reranked = service._segment_aware_rerank(hits, ["target alpha"])  # noqa: SLF001
+
+    assert reranked[0].fragment_id == "a1"
+    assert reranked[0].segment_score > 0.0
+    assert reranked[0].score > hits[1].score
 
 
 class _DummyReranker:

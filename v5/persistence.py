@@ -11,6 +11,7 @@ from loguru import logger
 
 from v5.auxiliary_retrieval import MemoryArtifacts, OcrArtifacts
 from v5.contracts import FragmentRecord, SceneRecord
+from v5.learned_fusion import LearnedFusionArtifacts
 from v5.sparse import SparseBM25
 from v5.topic_router import TopicRouterArtifacts
 
@@ -26,6 +27,7 @@ def save_index(  # noqa: PLR0913
     memory_artifacts: MemoryArtifacts | None,
     topic_router_artifacts: TopicRouterArtifacts | None,
     ocr_artifacts: OcrArtifacts | None,
+    learned_fusion_artifacts: LearnedFusionArtifacts | None,
     path: str,
 ) -> None:
     """Save all V5 retrieval artifacts into a pickle.
@@ -41,6 +43,7 @@ def save_index(  # noqa: PLR0913
         memory_artifacts: Optional auxiliary memory-retrieval payload.
         topic_router_artifacts: Optional standalone topic-router payload.
         ocr_artifacts: Optional OCR lexical payload.
+        learned_fusion_artifacts: Optional learned evidence-fusion model.
         path: Destination pickle path.
     """
     t0 = time.perf_counter()
@@ -56,6 +59,7 @@ def save_index(  # noqa: PLR0913
         "memory_artifacts": memory_artifacts,
         "topic_router_artifacts": topic_router_artifacts,
         "ocr_artifacts": ocr_artifacts,
+        "learned_fusion_artifacts": learned_fusion_artifacts,
     }
     with open(path, "wb") as handle:
         pickle.dump(payload, handle, protocol=pickle.HIGHEST_PROTOCOL)
@@ -76,6 +80,7 @@ def load_index(
     MemoryArtifacts | None,
     TopicRouterArtifacts | None,
     OcrArtifacts | None,
+    LearnedFusionArtifacts | None,
 ]:
     """Load all V5 retrieval artifacts from a pickle.
 
@@ -117,4 +122,5 @@ def load_index(
         payload.get("memory_artifacts"),
         payload.get("topic_router_artifacts"),
         payload.get("ocr_artifacts"),
+        payload.get("learned_fusion_artifacts"),
     )
