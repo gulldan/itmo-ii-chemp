@@ -6,14 +6,14 @@
 
 ## Текущая лучшая конфигурация
 
-Зафиксированный best-known submission profile на 2026-03-15:
+Лучший зафиксированный результат на 2026-03-15:
 
 - Leaderboard score: **0.42569**, последний локальный FinalScore: **0.429**
 - Конфигурация: Qwen3-Embedding-4B через vLLM + Parakeet TDT v3 ASR + fixed_windows(60s, stride 20s) + dense retrieval + lexical BM25 + memory retriever + soft topic prior + OCR lexical
 - Время полного eval: 209.78 секунд на 1892 train-запроса
 - Готовый public-LB артефакт: `output/submission_v5_qwen4b_parakeet_vllm_union_memory_ocr.csv`
 - Последний локальный probe внутри той же retrieval-family: `FinalScore = 0.429` (leaderboard для него ещё не зафиксирован)
-- Более простой и быстрый fallback-контур: Qwen3-Embedding-4B + dense_flat (leaderboard 0.39552, менее 1 секунды на запрос)
+- Более простой и быстрый упрощённый режим: Qwen3-Embedding-4B + dense_flat (leaderboard 0.39552, менее 1 секунды на запрос)
 
 ## Верхнеуровневая схема
 
@@ -46,11 +46,11 @@ flowchart TD
     end
 ```
 
-## Принцип работы: два контура
+## Принцип работы: два этапа
 
 Архитектура системы строится на принципе разделения тяжёлой предобработки и быстрого поиска. Всё, что требует значительных вычислительных ресурсов — распознавание речи, извлечение текста с экрана, построение векторных представлений — выполняется один раз заранее. На этапе поиска система работает только с заранее подготовленными данными, что обеспечивает быструю выдачу результатов.
 
-### Контур предобработки
+### Этап предобработки
 
 На этапе предобработки система последовательно обрабатывает корпус видеофайлов. Сначала из каждого видео извлекается аудиодорожка и передаётся модели распознавания речи. Для англоязычного контента используется модель Parakeet TDT 0.6B v3, для русскоязычного — GigaAM v3. Результат распознавания — набор текстовых сегментов с временными метками начала и окончания каждой фразы.
 
@@ -64,7 +64,7 @@ flowchart TD
 
 Все построенные артефакты — векторная матрица, лексические индексы, метаданные фрагментов — сохраняются в pickle-файл, который затем загружается на этапе поиска.
 
-### Контур поиска
+### Этап поиска
 
 Когда поступает текстовый запрос, система запускает многоканальный поиск по нескольким независимым стратегиям. Результаты всех каналов объединяются для повышения полноты и точности ответа.
 
@@ -305,7 +305,7 @@ Topic prior влияет на систему в двух местах:
 |---|---|---|---|---|
 | `submission_v5_qwen4b_parakeet_vllm_union_memory_ocr.csv` | dense + lexical + memory + topic prior + OCR | `FinalScore = 0.42715` (public LB artifact) | **0.42569** | текущий best-public submission; 209.78s на полный train eval |
 | `local_probe_qwen4b_parakeet_vllm_fieldaware_memory` | field-aware memory + standalone topic router + topic-gated OCR + memory evidence for CE | `FinalScore = 0.429` | — | последний локальный плюс внутри той же family, но eval вырос до 300.96s и потребовал 176.80s на memory rebuild |
-| `submission_v5_qwen4b_parakeet_vllm.csv` | dense only Qwen3-Embedding-4B | `FinalScore = 0.38205` | 0.39552 | быстрый fallback-контур |
+| `submission_v5_qwen4b_parakeet_vllm.csv` | dense only Qwen3-Embedding-4B | `FinalScore = 0.38205` | 0.39552 | быстрый упрощённый режим |
 | `index_v5_qwen4b_parakeet_vllm_multiscale.pkl` | Qwen3-Embedding-4B + multi_scale_windows(20,40,60,90,120) | `FinalScore = 0.36073` | 0.37582 | multi-scale не обогнал fixed60; индекс вырос до 74214 фрагментов |
 | `submission_v5_qwen_parakeet.csv` | dense only Qwen3-Embedding-0.6B | `FinalScore = 0.31210` | 0.36124 | предыдущий production-best |
 | `submission_v5_qwen_full_async_split4.csv` | full-video ASR + Qwen3-Embedding-0.6B | `FinalScore = 0.32162` | 0.35016 | full-video формат ASR хуже segment-level |
@@ -362,7 +362,7 @@ Topic prior влияет на систему в двух местах:
 
 | Версия | Описание | Документация |
 |---|---|---|
-| **v5** | Fast local retrieval: transcript fragments, official metrics, submission pipeline | [docs/v5.md](v5.md) |
+| **v5** | Быстрый локальный поиск: фрагменты транскриптов, официальные метрики, submission pipeline | [docs/v5.md](v5.md) |
 | **v4** | + быстрый LLM-сервер, ленивая загрузка моделей | [docs/v4.md](v4.md) |
 | **v3** | + сравнение по всем кадрам сцены | [docs/v3.md](v3.md) |
 | **v2** | + перепроверка мультимодальной моделью + генерация ответа | [docs/v2.md](v2.md) |
