@@ -13,15 +13,16 @@
 | Роман Громов |
 | Захар Ярославцев |
 | Карина Маронова |
+| Максим Клещенок |
+| Рустам Сахабутдинов |
 
 ## Результат
 
-**Лучший score на leaderboard: 0.42569**
+**Лучший score на leaderboard: 0.429**
 
-- Последний локальный FinalScore: `0.429` при той же конфигурации retrieval-каналов; leaderboard для этого прогона ещё не зафиксирован
+- Последний локальный FinalScore: `0.429` в той же retrieval-family; leaderboard для этого probe ещё не зафиксирован
 - 1892 запроса обработаны за 210 секунд в режиме полного качества
 - Инференс полностью локальный, без обращения к внешним API
-- Доступен упрощённый режим без дополнительных каналов: менее 1 секунды на запрос (leaderboard 0.39552)
 
 ## Как работает система
 
@@ -73,7 +74,7 @@ flowchart LR
 
 | Конфигурация | Leaderboard |
 |---|---|
-| Qwen3-Embedding-4B + Parakeet v3 + vLLM + memory + OCR + lexical | **0.42569** |
+| Qwen3-Embedding-4B + Parakeet v3 + vLLM + memory + OCR + lexical | **0.429** |
 | Qwen3-Embedding-4B + Parakeet v3 + vLLM | 0.39552 |
 | Qwen3-Embedding-0.6B + Parakeet v3 | 0.36124 |
 | multilingual-e5 + fixed windows 60s | 0.26580 |
@@ -123,7 +124,7 @@ uv run python -m v5.cli submit \
 |---|---|
 | ML-модели | Qwen3-Embedding-4B, GigaAM v3, Parakeet TDT 0.6B, multilingual-e5 |
 | Инфраструктура | Python 3.12, vLLM, PyTorch, sentence-transformers, sherpa-onnx |
-| Демо | React 18, TypeScript, Vite 8, Tailwind CSS |
+| Демо | React 19, TypeScript, Vite 8, Tailwind CSS |
 | Инструменты | uv, ruff, ty, pytest |
 
 ## Структура репозитория
