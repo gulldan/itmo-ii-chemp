@@ -1,141 +1,70 @@
-# Video Retrieval для OKKO
+**English** · [Русский](README.ru.md)
 
-Система семантического поиска по видеоконтенту для онлайн-кинотеатра OKKO.
-По текстовому запросу на русском или английском языке система находит 5 наиболее релевантных видеофрагментов с точными таймкодами.
+# Okko · Search video by scene
 
-Решение создано в рамках [Master Hackathon ML 2026 — кейс OKKO](https://event.cu.ru/master-hackathon-ml2026).
+Describe a moment in English or Russian. The search engine returns **five ranked clips**, each with a video identifier, a start time and an end time. Our team built the system for the [Okko challenge at Master Hackathon ML 2026](https://event.cu.ru/master-hackathon-ml2026).
 
-## Команда — Ленивые Голубцы
+[Watch the interface demo · WebM](presentation/itmo-okko-demo.webm) · [Final slides · PDF, Russian](presentation/pres_last.pdf) · [Figma slides](https://www.figma.com/slides/8wj4mcow2tMVhW2Xe0rPCC/ii_itmo_hack?node-id=47-388)
 
-| Участник |
-|---|
-| Дмитрий Чекушкин |
-| Роман Громов |
-| Захар Ярославцев |
-| Карина Маронова |
-| Максим Клещенок |
-| Рустам Сахабутдинов |
+## One query, five clips
 
-## Результат
+> парень раскинул руки на корабле  
+> A man spreads his arms on a ship.
 
-**Лучший score на leaderboard: 0.429**
+The table illustrates the result format with **fictional files and timestamps**. The recorded demo shows the interface.
 
-- Последний локальный FinalScore: `0.429` в той же retrieval-family; leaderboard для этого probe ещё не зафиксирован
-- 1892 запроса обработаны за 210 секунд в режиме полного качества
-- Инференс полностью локальный, без обращения к внешним API
+| Rank | Video | Interval |
+| ---: | --- | --- |
+| 1 | `clip_a` | 02:00–03:00 |
+| 2 | `clip_b` | 00:40–01:40 |
+| 3 | `clip_c` | 04:20–05:20 |
+| 4 | `clip_d` | 01:00–02:00 |
+| 5 | `clip_e` | 03:40–04:40 |
 
-## Как работает система
+## Try the interface without a GPU
 
-```mermaid
-flowchart LR
-    A[Видео] --> B[Распознавание речи]
-    A --> B2[Распознавание текста на экране]
-    B --> C[Нарезка на фрагменты]
-    C --> D[Векторная индексация]
-    D --> E[Многоканальный поиск]
-    B2 --> E
-    E --> F[Top-5 фрагментов]
-```
-
-Работа системы разделена на два этапа.
-
-**Предобработка (выполняется один раз заранее):**
-
-1. Аудиодорожки видео преобразуются в текст моделями распознавания речи — Parakeet TDT для английского языка, GigaAM v3 для русского
-2. С видеокадров считывается текст, отображаемый на экране (субтитры, надписи, титры)
-3. Полученные транскрипты разбиваются на фрагменты длиной 60 секунд с шагом 20 секунд
-4. Каждый фрагмент кодируется в числовой вектор моделью Qwen3-Embedding-4B
-
-**Поиск:**
-
-1. Текстовый запрос кодируется в вектор моделью Qwen3-Embedding-4B
-2. Запускается параллельный поиск по нескольким каналам: семантический (по смыслу), лексический (по совпадению слов), по тематике видео и по экранному тексту
-3. Результаты каналов объединяются, дубликаты из одного видео удаляются
-4. Возвращаются 5 лучших фрагментов с таймкодами
-
-Подробное описание архитектуры и каждого компонента: [docs/architecture.md](docs/architecture.md).
-
-## Материалы
-
-| Материал | Описание |
-|---|---|
-| [Презентация (Figma)](https://www.figma.com/slides/8wj4mcow2tMVhW2Xe0rPCC/ii_itmo_hack?node-id=47-388) | Финальная презентация проекта |
-| [Презентация (PDF)](presentation/pres_last.pdf) | Локальная версия презентации |
-| [Видео-демо](presentation/itmo-okko-demo.webm) | Демонстрация работы интерфейса поиска |
-| [Интерактивное демо](demo/) | Веб-интерфейс в стиле okko.tv ([инструкция запуска](demo/README.md)) |
-| [Исследование данных (EDA)](eda/REPORT.md) | Анализ датасета: 27 тематик, 4466 фрагментов, статистика и рекомендации |
-| [Техническая документация](docs/v5.md) | Форматы данных, команды запуска, конфигурации |
-| [Архитектура и эксперименты](docs/architecture.md) | Подробное описание архитектуры, карта компонентов, журнал экспериментов |
-| [История версий v1–v4](docs/) | Документация предыдущих итераций разработки |
-
-## История результатов
-
-Система прошла 5 итераций разработки. Прогресс по leaderboard:
-
-| Конфигурация | Leaderboard |
-|---|---|
-| Qwen3-Embedding-4B + Parakeet v3 + vLLM + memory + OCR + lexical | **0.429** |
-| Qwen3-Embedding-4B + Parakeet v3 + vLLM | 0.39552 |
-| Qwen3-Embedding-0.6B + Parakeet v3 | 0.36124 |
-| multilingual-e5 + fixed windows 60s | 0.26580 |
-| Ранний baseline | 0.15250 |
-
-Полная таблица с локальными метриками и анализом экспериментов: [docs/architecture.md](docs/architecture.md#результаты-и-эксперименты).
-
-## Быстрый старт
+The [React demo](demo/README.md) plays [scripted searches](demo/src/components/OkkoAISearch.tsx) using bundled video previews. It runs independently of the Python index. From the repository root, use Bun to start the demo.
 
 ```bash
-# Установка зависимостей
+cd demo
+bun install
+bun run dev
+```
+
+Open [localhost:8080](http://localhost:8080), click search and hover over a result to preview the scene. The interface uses Russian examples.
+
+## How the search engine works
+
+The main implementation is [v5](v5/). Speech recognition runs ahead of time with Parakeet TDT for English and GigaAM for Russian. A separate pass reads on-screen text. The index stores Qwen3-Embedding-4B vectors for overlapping 60-second windows with a 20-second stride.
+
+At query time, the full configuration combines semantic and word matches with on-screen text, topic relevance and similar questions from the training set. It merges candidates and removes duplicates before selecting the top five.
+
+| Evaluation | Team's reported result |
+| --- | ---: |
+| Early baseline on the competition leaderboard | 0.15250 |
+| Qwen3-Embedding-4B, vector search only, leaderboard | 0.39552 |
+| Combined search, leaderboard | **0.42569** |
+| Separate local evaluation, FinalScore | 0.429 |
+
+A full local evaluation took about 210 seconds for 1,892 training queries. The local score comes from a separate run. See the [experiment log](docs/architecture.md#результаты-и-эксперименты) for the individual submissions and their settings.
+
+## Run a real query
+
+Use Python 3.12+, uv and a CUDA GPU for the documented Qwen configuration. The competition videos, prepared transcripts, model weights and built index are **not included**. With access to the data, follow the [indexing instructions](docs/v5.md) and build `output/index.pkl` locally. Only load indexes you trust.
+
+From the repository root, install dependencies and inspect the indexing options.
+
+```bash
 uv sync
-
-# Построение индекса (требуется GPU)
-uv run python -m v5.cli index \
-  --corpus-root dataset/video-rag \
-  --prepared-transcripts dataset/audio_text_segments.parquet \
-  --transcript-strategy manifest \
-  --fragment-generation-strategy fixed_windows \
-  --retrieval-backend dense_flat \
-  --text-model-name output/models/Qwen3-Embedding-4B \
-  --text-encoder-backend vllm \
-  --trust-remote-code \
-  --text-batch-size 1 \
-  --text-max-seq-length 512 \
-  --text-device cuda \
-  --vllm-gpu-memory-utilization 0.70 \
-  --index output/index.pkl
-
-# Поиск
-uv run python -m v5.cli search \
-  --index output/index.pkl \
-  --query "парень раскинул руки на корабле"
-
-# Генерация submission
-uv run python -m v5.cli submit \
-  --index output/index.pkl \
-  --queries dataset/video-rag/test/test.csv \
-  --output output/submission.csv
+uv run python -m v5.cli index --help
 ```
 
-Подробные инструкции и альтернативные конфигурации: [docs/v5.md](docs/v5.md).
+Once the index is ready, run a single search.
 
-## Стек технологий
-
-| Область | Технологии |
-|---|---|
-| ML-модели | Qwen3-Embedding-4B, GigaAM v3, Parakeet TDT 0.6B, multilingual-e5 |
-| Инфраструктура | Python 3.12, vLLM, PyTorch, sentence-transformers, sherpa-onnx |
-| Демо | React 19, TypeScript, Vite 8, Tailwind CSS |
-| Инструменты | uv, ruff, ty, pytest |
-
-## Структура репозитория
-
+```bash
+uv run python -m v5.cli search --index output/index.pkl --top-k 5 --query "парень раскинул руки на корабле"
 ```
-v5/                 — основной код системы (production)
-demo/               — интерактивное веб-демо
-presentation/       — презентация и видео-демо
-docs/               — техническая документация
-eda/                — исследование данных
-dataset/            — данные (видео, аудио, транскрипты)
-tests/              — тесты
-v1/, v2/, v3/, v4/  — предыдущие итерации (архив)
-```
+
+The [command-line tool](v5/cli.py) prints the file, interval and score for each match. The [technical guide](docs/v5.md) lists additional inputs for full evaluation and submission, including training questions and recognized on-screen text. The [dataset analysis](eda/REPORT.md) and [earlier experiments](docs/) are in Russian.
+
+**Team «Ленивые Голубцы»** — Dmitry Chekushkin, Roman Gromov, Zakhar Yaroslavtsev, Karina Maronova, Maksim Kleshchenok and Rustam Sakhabutdinov.
