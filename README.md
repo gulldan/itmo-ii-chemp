@@ -6,20 +6,14 @@ Describe a moment in English or Russian. The search engine returns **five ranked
 
 [Watch the interface demo · WebM](presentation/itmo-okko-demo.webm) · [Final slides · PDF, Russian](presentation/pres_last.pdf) · [Figma slides](https://www.figma.com/slides/8wj4mcow2tMVhW2Xe0rPCC/ii_itmo_hack?node-id=47-388)
 
-## One query, five clips
+## Try a search from the demo
 
-> парень раскинул руки на корабле  
-> A man spreads his arms on a ship.
+What if you remember a gesture but have forgotten the title? Pick **«Король мира»** in the [demo search examples](demo/src/components/OkkoAISearch.tsx#L412-L417).
 
-The table illustrates the result format with **fictional files and timestamps**. The recorded demo shows the interface.
+> Парень раскинул руки на корабле и кричит что он король мира  
+> A guy spreads his arms on a ship and shouts that he's the king of the world.
 
-| Rank | Video | Interval |
-| ---: | --- | --- |
-| 1 | `clip_a` | 02:00–03:00 |
-| 2 | `clip_b` | 00:40–01:40 |
-| 3 | `clip_c` | 04:20–05:20 |
-| 4 | `clip_d` | 01:00–02:00 |
-| 5 | `clip_e` | 03:40–04:40 |
+The [first two results](demo/src/components/OkkoAISearch.tsx#L40-L66) show why the ship matters. *Titanic* comes first at `00:42:18`. The next match is *The Shawshank Redemption* at `01:55:40`, with the same gesture in the rain. The demo uses preset titles and timestamps. The model evaluation below uses a separate video collection.
 
 ## Try the interface without a GPU
 
