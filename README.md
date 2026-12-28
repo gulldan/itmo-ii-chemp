@@ -1,19 +1,16 @@
 **English** · [Русский](README.ru.md)
 
-# Okko · Search video by scene
+# Okko · Scene search
 
-Describe a moment in English or Russian. The search engine returns **five ranked clips**, each with a video identifier, a start time and an end time. Our team built the system for the [Okko challenge at Master Hackathon ML 2026](https://event.cu.ru/master-hackathon-ml2026).
+You remember a man spreading his arms on a ship and shouting “I’m the king of the world!” but can’t recall the film. Describe the scene in English or Russian to find the title and the moment to jump to.
+
+![The Russian demo search shows four scenes. Titanic at 00:42:18 comes first, followed by The Shawshank Redemption at 01:55:40.](docs/preview/scene-search.png)
+
+**The ship makes the difference.** In the demo, *Titanic* comes first at `00:42:18`. In the second match, *The Shawshank Redemption*, a man strikes the same pose in the rain.
+
+The demo uses four preset matches with scripted scores and timestamps. The search engine we built for the [Okko challenge at Master Hackathon ML 2026](https://event.cu.ru/master-hackathon-ml2026) returns **five ranked clips** with start and end times. We evaluated it on a separate collection.
 
 [Watch the interface demo · WebM](presentation/itmo-okko-demo.webm) · [Final slides · PDF, Russian](presentation/pres_last.pdf) · [Figma slides](https://www.figma.com/slides/8wj4mcow2tMVhW2Xe0rPCC/ii_itmo_hack?node-id=47-388)
-
-## Try a search from the demo
-
-What if you remember a gesture but have forgotten the title? Pick **«Король мира»** in the [demo search examples](demo/src/components/OkkoAISearch.tsx#L412-L417).
-
-> Парень раскинул руки на корабле и кричит что он король мира  
-> A guy spreads his arms on a ship and shouts that he's the king of the world.
-
-The [first two results](demo/src/components/OkkoAISearch.tsx#L40-L66) show why the ship matters. *Titanic* comes first at `00:42:18`. The next match is *The Shawshank Redemption* at `01:55:40`, with the same gesture in the rain. The demo uses preset titles and timestamps. The model evaluation below uses a separate video collection.
 
 ## Try the interface without a GPU
 
