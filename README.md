@@ -39,6 +39,8 @@ At query time, the full configuration combines semantic and word matches with on
 
 A full local evaluation took about 210 seconds for 1,892 training queries. The local score comes from a separate run. See the [experiment log](docs/architecture.md#результаты-и-эксперименты) for the individual submissions and their settings.
 
+Maksim Kleshchenok added [a Qwen3 reranker and tests](https://github.com/gulldan/itmo-ii-chemp/commit/119fb301d10693baf690d0062dc4d2231c037db0) to the video search code. The reranker scores how closely each candidate clip matches the query.
+
 ## Run a real query
 
 Use Python 3.12+, uv and a CUDA GPU for the documented Qwen configuration. The competition videos, prepared transcripts, model weights and built index are **not included**. With access to the data, follow the [indexing instructions](docs/v5.md) and build `output/index.pkl` locally. Only load indexes you trust.
